@@ -46,7 +46,7 @@ from typing import Iterable, List, Optional
 # when this script is run directly.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from legaldocuman.intake import DocumentIntake
+from orin.intake import DocumentIntake
 
 SUPPORTED_EXTS = {".pdf", ".docx", ".doc", ".txt"}
 

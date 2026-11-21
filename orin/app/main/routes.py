@@ -67,7 +67,7 @@ def readyz():
     else:
         checks.update(redis="not_required", workers="not_required", ready_workers=0)
     try:
-        from legaldocuman.storage import get_storage_backend
+        from orin.storage import get_storage_backend
         storage = get_storage_backend()
         if storage.name == "local":
             checks["storage"] = "ok" if os.access(storage.base_dir, os.R_OK | os.W_OK) else "error"
@@ -109,25 +109,25 @@ def metrics():
         DocumentJobAttempt.status == "completed", DocumentJobAttempt.duration_ms.isnot(None)
     ).all()]
     lines = []
-    lines += _metric("legaldocuman_queue_depth", "Queued document jobs.", "gauge", [("", queue.count)])
-    lines += _metric("legaldocuman_scheduled_depth", "Scheduled retry jobs.", "gauge", [("", scheduled)])
-    lines += _metric("legaldocuman_active_jobs", "Currently processing jobs.", "gauge", [("", active)])
-    lines += _metric("legaldocuman_workers", "Worker process counts.", "gauge", [
+    lines += _metric("orin_queue_depth", "Queued document jobs.", "gauge", [("", queue.count)])
+    lines += _metric("orin_scheduled_depth", "Scheduled retry jobs.", "gauge", [("", scheduled)])
+    lines += _metric("orin_active_jobs", "Currently processing jobs.", "gauge", [("", active)])
+    lines += _metric("orin_workers", "Worker process counts.", "gauge", [
         ('{state="ready"}', ready_worker_count(redis)),
         ('{state="configured"}', int(current_app.config["WORKER_CONCURRENCY"])),
     ])
-    lines += _metric("legaldocuman_job_retries_total", "Retryable or abandoned attempts.", "counter", [("", retries)])
-    lines += _metric("legaldocuman_jobs_total", "Terminal document jobs.", "counter", [
+    lines += _metric("orin_job_retries_total", "Retryable or abandoned attempts.", "counter", [("", retries)])
+    lines += _metric("orin_jobs_total", "Terminal document jobs.", "counter", [
         ('{outcome="success"}', successes), ('{outcome="failure"}', failures),
     ])
     buckets = (10, 30, 60, 120, 300, 600, 900)
     histogram = [(f'{{le="{bucket}"}}', sum(value <= bucket for value in durations)) for bucket in buckets]
     histogram.append(('{le="+Inf"}', len(durations)))
     lines.extend([
-        "# HELP legaldocuman_processing_duration_seconds Completed attempt duration.",
-        "# TYPE legaldocuman_processing_duration_seconds histogram",
+        "# HELP orin_processing_duration_seconds Completed attempt duration.",
+        "# TYPE orin_processing_duration_seconds histogram",
     ])
-    lines.extend(f"legaldocuman_processing_duration_seconds_bucket{labels} {value}" for labels, value in histogram)
-    lines.append(f"legaldocuman_processing_duration_seconds_count {len(durations)}")
-    lines.append(f"legaldocuman_processing_duration_seconds_sum {sum(durations):.3f}")
+    lines.extend(f"orin_processing_duration_seconds_bucket{labels} {value}" for labels, value in histogram)
+    lines.append(f"orin_processing_duration_seconds_count {len(durations)}")
+    lines.append(f"orin_processing_duration_seconds_sum {sum(durations):.3f}")
     return Response("\n".join(lines) + "\n", mimetype="text/plain; version=0.0.4")

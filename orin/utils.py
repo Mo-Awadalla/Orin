@@ -1,5 +1,5 @@
 """
-Utility functions shared across LegalDocuMan.
+Utility functions shared across Orin.
 Previously in utils.py and document_processor.py top-level.
 """
 import os

@@ -24,6 +24,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
+      - name: Lint backend lifecycle writes
+        run: make lint-backend
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -61,7 +64,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --no-audit
 
       - name: Audit frontend dependencies
         run: npm audit --audit-level=high
@@ -71,19 +74,6 @@ jobs:
 
       - name: Build frontend
         run: npm run build
-
-  docker:
-    name: Docker compose and build smoke
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Validate Docker Compose configuration
-        run: make docker-check
-
-      - name: Build Docker image
-        run: docker build .
 
   security:
     name: Security checks
@@ -116,15 +106,17 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Docker Compose configuration
+        run: make docker-check
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
           load: true
-          tags: legaldocuman:ci
-          cache-from: type=gha,scope=legaldocuman-rfdetr
-          cache-to: type=gha,mode=max,scope=legaldocuman-rfdetr
-      - run: LEGALDOCUMAN_IMAGE=legaldocuman:ci docker compose up -d --no-build --wait
+          tags: orin:ci
+          cache-from: type=gha,scope=orin-rfdetr
+          cache-to: type=gha,mode=max,scope=orin-rfdetr
+      - run: ORIN_IMAGE=orin:ci docker compose up -d --no-build --wait
       - name: Migration round-trip
         run: |
           docker compose exec -T app flask --app run.py db downgrade 0006_document_relationships

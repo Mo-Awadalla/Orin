@@ -98,13 +98,3 @@ class VendorExtractor:
 
         return best_match, best_score
 
-    # ------------------------------------------------------------------
-    # Legacy text-pattern extractor — kept as a public alias so callers
-    # that imported it (e.g. tests) still work.  The new pipeline uses
-    # the SmartReader + SmallLMModel instead.
-    # ------------------------------------------------------------------
-
-    def extract_vendor_from_text(self, text: str) -> Optional[str]:
-        """Deprecated.  Use SmartReader + SmallLMModel instead."""
-        logging.debug("extract_vendor_from_text is deprecated — use SmartReader + SmallLMModel")
-        return None

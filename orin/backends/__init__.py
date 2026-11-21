@@ -1,4 +1,4 @@
-"""Pluggable OCR and signature-detection backends for LegalDocuMan."""
+"""Pluggable OCR and signature-detection backends for Orin."""
 from .base import OCRBackend
 from .tesseract import TesseractOCRBackend
 from .nvidia import NvidiaOCRBackend

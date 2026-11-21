@@ -1,4 +1,4 @@
-"""Utilities for inspecting LegalDocuMan backend tracking registries."""
+"""Utilities for inspecting Orin backend tracking registries."""
 from __future__ import annotations
 
 import json

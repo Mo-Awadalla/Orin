@@ -84,6 +84,15 @@ def reconcile_jobs():
             heartbeat is None or heartbeat < comparable_cutoff
         )
         if processing_is_stale:
+            job = DocumentJob.query.filter_by(id=job.id).populate_existing().with_for_update().one_or_none()
+            if job is None or job.status != DocumentJobStatus.PROCESSING:
+                db.session.rollback()
+                continue
+            heartbeat = job.heartbeat_at
+            comparable_cutoff = lease_cutoff.replace(tzinfo=None) if heartbeat and heartbeat.tzinfo is None else lease_cutoff
+            if heartbeat is not None and heartbeat >= comparable_cutoff:
+                db.session.rollback()
+                continue
             attempt = DocumentJobAttempt.query.filter_by(job_id=job.id, attempt_number=job.attempts).first()
             if attempt and attempt.status == "processing":
                 attempt.status = "abandoned"

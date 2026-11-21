@@ -1,5 +1,5 @@
 [project]
-name = "legaldocuman"
+name = "orin"
 version = "0.1.0"
 description = "Legal document intake, classification, and management"
 readme = "README.md"

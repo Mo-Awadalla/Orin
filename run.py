@@ -1,4 +1,4 @@
-from legaldocuman.app import create_app
+from orin.app import create_app
 import os
 
 app = create_app()

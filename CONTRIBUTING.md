@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve LegalDocuMan. This project is a Flask API/web app with a React frontend for legal document intake and processing.
+Thanks for helping improve Orin. This project is a Flask API/web app with a React frontend for legal document intake and processing.
 
 ## Workflow
 
@@ -15,7 +15,7 @@ Thanks for helping improve LegalDocuMan. This project is a Flask API/web app wit
 ```bash
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
-DATABASE_URL=sqlite:///legaldocuman.db \
+DATABASE_URL=sqlite:///orin.db \
 UPLOAD_FOLDER=./uploads \
 PROCESSED_FOLDER=./processed \
 SECRET_KEY=dev-local-secret \
@@ -37,6 +37,11 @@ Run the relevant checks before requesting review:
 ```bash
 pytest tests/ -v
 ```
+
+Run `make lint-backend` for `LD001`. Direct writes to persisted lifecycle
+statuses in the backend app belong in their existing transition owners.
+The rule checks attribute assignments and deletions; it does not prove legal
+transitions, transaction ordering, or lease ownership.
 
 For React/frontend changes, also run the available npm build or test scripts from `frontend/`.
 

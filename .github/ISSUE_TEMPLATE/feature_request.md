@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement for LegalDocuMan
+about: Suggest an improvement for Orin
 title: "[Feature]: "
 labels: enhancement
 assignees: ""

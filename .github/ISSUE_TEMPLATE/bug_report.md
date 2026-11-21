@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a reproducible problem in LegalDocuMan
+about: Report a reproducible problem in Orin
 title: "[Bug]: "
 labels: bug
 assignees: ""

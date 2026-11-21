@@ -1,5 +1,5 @@
 """
-Configuration constants and runtime settings for LegalDocuMan.
+Configuration constants and runtime settings for Orin.
 All previously hardcoded values live here.
 """
 import os
@@ -76,7 +76,7 @@ class Config:
     # Small LM — document type + vendor extraction
     # ------------------------------------------------------------------
     # HuggingFace model id or local path. Defaults to the fine-tuned
-    # LegalDocuMan checkpoint at models/small_lm/. Override via
+    # Orin checkpoint at models/small_lm/. Override via
     # SMALL_LM_MODEL_NAME to point at a different checkpoint.
     SMALL_LM_MODEL_NAME: str = field(
         default_factory=lambda: os.environ.get(

@@ -2,10 +2,10 @@ import io
 
 import pytest
 
-from legaldocuman.app import create_app
-from legaldocuman.app.extensions import db
-from legaldocuman.app.models import Document, ReviewStatus, Tenant, User, UserRole
-from legaldocuman.config import Config
+from orin.app import create_app
+from orin.app.extensions import db
+from orin.app.models import Document, ReviewStatus, Tenant, User, UserRole
+from orin.config import Config
 
 
 def _app(tmp_path, monkeypatch, **env):

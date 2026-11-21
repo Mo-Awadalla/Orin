@@ -1,5 +1,5 @@
 """
-LegalDocuMan - Document Processing Suite v2.1.0
+Orin - Document Processing Suite v2.1.0
 Refactored with pluggable OCR backends and no import-time side effects.
 """
 

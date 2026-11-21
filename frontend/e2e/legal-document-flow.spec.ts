@@ -18,7 +18,7 @@ async function signIn(page: import("@playwright/test").Page) {
   await expect(page).not.toHaveURL(/\/login$/);
 }
 
-test.describe("LegalDocuMan browser smoke", () => {
+test.describe("Orin browser smoke", () => {
   test("redirects protected upload route to login", async ({ page }) => {
     await page.goto("/upload");
     await expect(page).toHaveURL(/\/login$/);
@@ -52,7 +52,7 @@ test.describe("LegalDocuMan browser smoke", () => {
     await expect(page.getByText(/Upload Results/i)).toBeVisible();
     await expect(page.getByRole("link", { name: "View" }).first()).toBeVisible();
 
-    const token = await page.evaluate(() => window.localStorage.getItem("legaldocuman_token"));
+    const token = await page.evaluate(() => window.localStorage.getItem("orin_token"));
     expect(token).toBeTruthy();
     const authHeaders = { Authorization: `Bearer ${token}` };
 

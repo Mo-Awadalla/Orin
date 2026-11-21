@@ -22,10 +22,10 @@ jobs:
         with:
           context: .
           load: true
-          tags: legaldocuman:ci
-          cache-from: type=gha,scope=legaldocuman-rfdetr
-          cache-to: type=gha,mode=max,scope=legaldocuman-rfdetr
-      - run: LEGALDOCUMAN_IMAGE=legaldocuman:ci docker compose up -d --no-build --wait
+          tags: orin:ci
+          cache-from: type=gha,scope=orin-rfdetr
+          cache-to: type=gha,mode=max,scope=orin-rfdetr
+      - run: ORIN_IMAGE=orin:ci docker compose up -d --no-build --wait
       - run: >-
           python3 scripts/benchmark_pipeline.py --base-url http://localhost:5000
           --batch-size ${{ matrix.batch }} --configured-concurrency ${{ matrix.concurrency }}

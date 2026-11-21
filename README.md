@@ -1,12 +1,12 @@
-# LegalDocuMan
+# Orin
 
 Intelligent document processing for contracts, agreements, and legal documents. Extracts text, classifies document types, detects execution status, and organizes files automatically — via CLI or REST API.
 
 ## TL;DR — Docker (Fastest)
 
 ```bash
-git clone https://github.com/Mo-Awadalla/LegalDocuMan.git
-cd LegalDocuMan
+git clone https://github.com/Mo-Awadalla/Orin.git
+cd Orin
 docker compose up --build
 ```
 
@@ -26,7 +26,7 @@ curl http://localhost:5000/api/v1/jobs/<job_id>
 ## Features
 
 - **Document Classification** — auto-detects MSA, SOW, NDA, PO, Amendment, License
-- **Execution Status Detection** — deterministic regex + RF-DETR visual signature detection to distinguish executed (`_final`) from non-executed (`_supporting`) documents. RF-DETR is core to the classification pipeline — the model checkpoint is downloaded at Docker build time from [huggingface.co/Mo-Awadalla/legaldocuman-rfdetr](https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr) (or must be provided at `models/checkpoint_best_total.pth` for local development).
+- **Execution Status Detection** — deterministic regex + RF-DETR visual signature detection to distinguish executed (`_final`) from non-executed (`_supporting`) documents. The Docker build downloads the [pinned checkpoint](https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr/tree/4564bb60366fe472b83db5facf100a13b6bbaef2) and verifies its SHA-256. For local development, place the checkpoint at `models/checkpoint_best_total.pth`.
 - **Smart Naming** — `K_VendorName_documentType_001.pdf` or `YYYYMMDD_Vendor_Original.pdf`
 - **Folder Organization** — `_final` (executed) vs `_supporting` (unsigned / draft / exhibit)
 - **Date Extraction** — effective, expiration, renewal, and review dates from content
@@ -46,8 +46,8 @@ The repository includes an external API-to-worker benchmark for the pre-upgrade 
 ## Manual Install
 
 ```bash
-git clone https://github.com/Mo-Awadalla/LegalDocuMan.git
-cd LegalDocuMan
+git clone https://github.com/Mo-Awadalla/Orin.git
+cd Orin
 pip install -r requirements.txt
 ```
 
@@ -58,7 +58,7 @@ For the fastest non-Docker loop, run the Flask app with SQLite:
 ```bash
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
-DATABASE_URL=sqlite:///legaldocuman.db \
+DATABASE_URL=sqlite:///orin.db \
 UPLOAD_FOLDER=./uploads \
 PROCESSED_FOLDER=./processed \
 SECRET_KEY=dev-local-secret \
@@ -90,9 +90,9 @@ RATE_LIMIT_ENABLED=1
 RATE_LIMIT_AUTH_PER_MINUTE=10
 RATE_LIMIT_UPLOAD_PER_MINUTE=30
 CORS_ORIGINS=https://your-domain.example
-DATABASE_URL=postgresql://user:password@db:5432/legaldocuman
-UPLOAD_FOLDER=/srv/legaldocuman/uploads
-PROCESSED_FOLDER=/srv/legaldocuman/processed
+DATABASE_URL=postgresql://user:password@db:5432/orin
+UPLOAD_FOLDER=/srv/orin/uploads
+PROCESSED_FOLDER=/srv/orin/processed
 JOB_BACKEND=rq
 REDIS_URL=redis://localhost:6379/0
 AUTO_CREATE_DB=0
@@ -107,7 +107,7 @@ Use database migrations instead of startup table creation, and run the web app b
 ```bash
 AUTO_CREATE_DB=0 flask --app run.py db upgrade
 JOB_BACKEND=rq gunicorn --bind 0.0.0.0:5000 --workers 2 --threads 4 --timeout 120 run:app
-AUTO_CREATE_DB=0 python -m legaldocuman.app.worker
+AUTO_CREATE_DB=0 python -m orin.app.worker
 ```
 
 The worker command is a supervisor. It keeps exactly `WORKER_CONCURRENCY` RQ workers alive (default `2`), preloads one RF-DETR intake pipeline in each worker, enables the RQ scheduler, and restarts workers that exit unexpectedly. Jobs have three total attempts with 10- and 60-second retry delays and a default 900-second timeout.
@@ -148,7 +148,7 @@ The app includes the first customer-grade controls beyond the private API key ga
 - Audit trail events for login, upload, processing, and manual updates.
 - Built-in malware scanning for empty/EICAR files, plus optional `MALWARE_SCANNER=clamav`.
 - Object storage abstraction with `STORAGE_BACKEND=s3` when `boto3` and AWS credentials are configured.
-- Redis/RQ worker process via `python -m legaldocuman.app.worker` and docker-compose `worker` service.
+- Redis/RQ worker process via `python -m orin.app.worker` and docker-compose `worker` service.
 
 ### Prerequisites
 
@@ -253,7 +253,7 @@ Response:
 ## CLI Usage
 
 ```python
-from legaldocuman import DocumentProcessor
+from orin import DocumentProcessor
 
 processor = DocumentProcessor("/path/to/contracts")
 processor.process_contracts_enhanced()
@@ -263,8 +263,8 @@ processor.print_summary()
 ### With NVIDIA OCR
 
 ```python
-from legaldocuman import DocumentProcessor
-from legaldocuman.backends import NvidiaOCRBackend
+from orin import DocumentProcessor
+from orin.backends import NvidiaOCRBackend
 
 ocr = NvidiaOCRBackend()
 processor = DocumentProcessor("/path/to/contracts", ocr_backend=ocr)
@@ -288,8 +288,8 @@ processor.sort_files_by_year("/path/to/archive", year_threshold=2017)
 ## Project Structure
 
 ```
-LegalDocuMan/
-├── legaldocuman/              # Main package
+Orin/
+├── orin/              # Main package
 │   ├── config.py              # Centralized config (env vars, constants)
 │   ├── processor.py           # DocumentProcessor orchestrator
 │   ├── extractors.py          # TextExtractor (PDF, DOCX, TXT + OCR)
@@ -305,7 +305,7 @@ LegalDocuMan/
 │       ├── tesseract.py       # Tesseract + pdf2image
 │       ├── nvidia.py          # NVIDIA OCR stub
 │       └── rfdetr_signature.py # RF-DETR visual signature detector
-├── legaldocuman/app/          # Flask web application
+├── orin/app/          # Flask web application
 │   ├── __init__.py            # create_app() factory
 │   ├── config_loader.py       # Env var → Flask config
 │   ├── extensions.py          # Flask-SQLAlchemy db instance
@@ -333,7 +333,7 @@ pytest tests/ -v
 
 Coverage report:
 ```bash
-pytest tests/ --cov=legaldocuman --cov-report=term-missing
+pytest tests/ --cov=orin --cov-report=term-missing
 ```
 
 The default suite keeps unit tests fast, while `tests/e2e/test_real_pipeline.py` exercises real HTTP, PostgreSQL, Redis/RQ, Tesseract, Poppler, RF-DETR, storage, metadata, and downloads when `RUN_REAL_E2E=1`. Nightly workflows add worker-loss recovery and 10/50/100-document queue drains. See [benchmarks/README.md](benchmarks/README.md) for performance runs.

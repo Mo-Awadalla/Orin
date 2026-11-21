@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock
 
-from legaldocuman.intake import DocumentIntake
+from orin.intake import DocumentIntake
 
 
 def test_unreadable_pdf_is_rejected_before_classification(tmp_path):

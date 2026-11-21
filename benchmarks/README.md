@@ -54,8 +54,8 @@ Run the baseline from a separate worktree after the upgraded stack is down. The 
 
 ```bash
 benchmark_root="$(pwd)"
-git worktree add ../LegalDocuMan-baseline 19f0b63
-cd ../LegalDocuMan-baseline
+git worktree add ../Orin-baseline 19f0b63
+cd ../Orin-baseline
 docker compose down -v --remove-orphans
 docker compose up -d --build
 

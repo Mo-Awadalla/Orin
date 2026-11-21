@@ -1,6 +1,6 @@
 # Deployment Guide
 
-This guide describes a practical private-pilot deployment path for LegalDocuMan.
+This guide describes a practical private-pilot deployment path for Orin.
 
 ## 1. Prepare configuration
 
@@ -19,7 +19,7 @@ API_KEY=<generate-a-private-pilot-api-key>
 BOOTSTRAP_ADMIN_EMAIL=<admin-email>
 BOOTSTRAP_ADMIN_PASSWORD=<one-time-strong-password>
 CORS_ORIGINS=https://your-domain.example
-DATABASE_URL=postgresql://<user>:<password>@<host>:5432/legaldocuman
+DATABASE_URL=postgresql://<user>:<password>@<host>:5432/orin
 JOB_BACKEND=rq
 REDIS_URL=redis://<redis-host>:6379/0
 STORAGE_BACKEND=local
@@ -28,6 +28,14 @@ PROCESSED_FOLDER=/project/processed
 ```
 
 Do not commit `.env` or any generated secrets.
+
+For an existing deployment, set `DATABASE_URL` and `POSTGRES_DB` to the
+existing database before upgrading; changing Compose defaults does not rename
+an initialized database or move a SQLite file. Keep the existing Compose
+project name (`docker compose -p …`) or explicitly attach its existing volumes.
+Set `S3_PREFIX` to the existing storage prefix if you want new uploads to
+continue using it. Existing browser sessions and signed download links must be
+renewed after the rebrand.
 
 ## 2. Local Docker Compose smoke
 
@@ -46,7 +54,7 @@ Recommended components:
 
 - Reverse proxy/load balancer terminating TLS.
 - Flask/Gunicorn app container.
-- One or more worker containers running `python -m legaldocuman.app.worker`.
+- One or more worker containers running `python -m orin.app.worker`.
 - Managed PostgreSQL.
 - Managed Redis.
 - Durable document storage: mounted volume for private pilots or S3-compatible storage for multi-node deployments.

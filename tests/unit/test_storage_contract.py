@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from legaldocuman.storage import LocalStorageBackend, S3StorageBackend
+from orin.storage import LocalStorageBackend, S3StorageBackend
 
 
 def test_local_publish_is_deterministic_atomic_and_preserves_source(tmp_path):

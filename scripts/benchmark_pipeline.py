@@ -1,4 +1,4 @@
-"""External, revision-independent HTTP benchmark driver for LegalDocuMan."""
+"""External, revision-independent HTTP benchmark driver for Orin."""
 from __future__ import annotations
 
 import argparse

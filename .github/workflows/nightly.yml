@@ -26,10 +26,10 @@ jobs:
         with:
           context: .
           load: true
-          tags: legaldocuman:ci
-          cache-from: type=gha,scope=legaldocuman-rfdetr
-          cache-to: type=gha,mode=max,scope=legaldocuman-rfdetr
-      - run: LEGALDOCUMAN_IMAGE=legaldocuman:ci docker compose up -d --no-build --wait
+          tags: orin:ci
+          cache-from: type=gha,scope=orin-rfdetr
+          cache-to: type=gha,mode=max,scope=orin-rfdetr
+      - run: ORIN_IMAGE=orin:ci docker compose up -d --no-build --wait
       - run: docker compose exec -T app pytest -q tests/integration/test_job_reliability.py
       - name: Real OCR/RF-DETR smoke
         run: >-

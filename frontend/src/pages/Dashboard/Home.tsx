@@ -71,7 +71,7 @@ export default function Home() {
 
   return (
     <>
-      <PageMeta title="Dashboard | LegalDocuMan" description="Document management dashboard" />
+      <PageMeta title="Dashboard | Orin" description="Document management dashboard" />
       <div className="flex flex-col gap-6">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard
