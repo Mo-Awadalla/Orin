@@ -13,6 +13,20 @@ jobs:
   backend-tests:
     name: Backend Python tests
     runs-on: ubuntu-26.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: orin_agent_test
+          POSTGRES_USER: orin
+          POSTGRES_PASSWORD: local-test-password
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U orin -d orin_agent_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -44,6 +58,8 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Run backend tests
+        env:
+          ORIN_AGENT_TEST_DATABASE_URL: postgresql+psycopg2://orin:local-test-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/orin_agent_test
         run: make test-backend
 
   frontend:

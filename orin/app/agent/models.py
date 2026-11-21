@@ -1,0 +1,74 @@
+from enum import StrEnum
+
+from ..extensions import db
+
+
+class State(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING = "waiting"
+    COMPLETED = "completed"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+
+
+class AgentTask(db.Model):
+    __tablename__ = "agent_tasks"
+    __table_args__ = (
+        db.CheckConstraint(
+            "state IN ('queued', 'running', 'waiting', 'completed', 'blocked', 'failed')",
+            name="ck_agent_tasks_state",
+        ),
+        db.CheckConstraint("model_calls >= 0", name="ck_agent_tasks_model_calls"),
+        db.CheckConstraint(
+            "(state = 'running' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL) OR "
+            "(state != 'running' AND lease_token IS NULL AND lease_expires_at IS NULL)",
+            name="ck_agent_tasks_lease",
+        ),
+        db.Index("ix_agent_tasks_claim", "state", "lease_expires_at"),
+    )
+
+    id = db.Column(db.String(32), primary_key=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    goal = db.Column(db.Text, nullable=False)
+    source_versions = db.Column(db.JSON, nullable=False)
+    state = db.Column(db.String(12), nullable=False)
+    model_calls = db.Column(db.Integer, nullable=False, default=0)
+    lease_token = db.Column(db.String(32))
+    lease_expires_at = db.Column(db.DateTime(timezone=True))
+    turns = db.Column(db.JSON, nullable=False, default=list)
+    steps = db.Column(db.JSON, nullable=False, default=list)
+    result = db.Column(db.JSON)
+    outcome = db.Column(db.String(32))
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.func.now())
+
+    def release(self, state: State, outcome: str | None = None) -> None:
+        self.state = state
+        self.outcome = outcome
+        self.lease_token = None
+        self.lease_expires_at = None
+
+    def block(self) -> None:
+        self.release(State.BLOCKED, "source_access_changed")
+        self.turns = []
+        self.result = None
+
+    def pending_question(self) -> dict | None:
+        if self.state != State.WAITING:
+            return None
+        turn = self.turns[-1]
+        return {"id": turn["id"], "text": turn["text"]}
+
+    def view(self) -> dict:
+        result = self.result
+        if self.state == State.BLOCKED:
+            result = {"text": "The task was blocked because its source access changed.", "citations": []}
+        return {
+            "id": self.id,
+            "state": self.state,
+            "question": self.pending_question(),
+            "result": result,
+            "steps": self.steps,
+            "outcome": self.outcome,
+        }
