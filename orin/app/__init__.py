@@ -30,6 +30,7 @@ def create_app():
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp, url_prefix="/api/v1")
     app.register_blueprint(watches_bp)
+    init_agent(app)
 
     from .jobs import jobs_cli
     app.cli.add_command(jobs_cli)

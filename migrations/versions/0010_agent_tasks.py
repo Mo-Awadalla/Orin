@@ -1,14 +1,14 @@
 """Add resumable agent tasks.
 
-Revision ID: 0009_agent_tasks
-Revises: 0008_rq_job_ids
+Revision ID: 0010_agent_tasks
+Revises: 0009_watches
 """
 import sqlalchemy as sa
 from alembic import op
 
 
-revision = "0009_agent_tasks"
-down_revision = "0008_rq_job_ids"
+revision = "0010_agent_tasks"
+down_revision = "0009_watches"
 branch_labels = None
 depends_on = None
 

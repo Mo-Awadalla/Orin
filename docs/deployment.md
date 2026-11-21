@@ -136,3 +136,41 @@ accepts up to 16 documents and 32 KiB of combined source data per scan. A
 failed or incomplete weekly check retries once after a minute in the same
 scheduled slot. A change watch waits a minute after failed or incomplete
 checks instead of repeating requests on every poll.
+
+## 7. Run the headless agent
+
+The agent takes a goal and documents selected by a signed-in user. It can
+search those documents, read excerpts, ask the owner a question, and return a
+cited result. It cannot edit documents or send messages.
+
+Use PostgreSQL 15 or later and a Chat Completions endpoint with function tool
+support. Set `ORIN_AGENT_BASE_URL`, `ORIN_AGENT_MODEL`, and `ORIN_AGENT_API_KEY` in
+the agent worker's environment. Keep the key in a secret manager or a local
+secret file outside the repository. The worker sends authorized excerpts to
+that endpoint. Use fictional records until the provider is approved for the
+data. A loopback HTTP endpoint can exercise the protocol without a commercial
+key.
+
+```bash
+flask --app run.py db upgrade
+flask --app run.py agent work
+```
+
+Use a user bearer token for these requests. A shared API key cannot own a task.
+
+| Request | Behavior |
+| --- | --- |
+| `POST /api/v1/agent/tasks` | Send `goal` and `source_document_ids` to queue a task. |
+| `GET /api/v1/agent/tasks/<id>` | Inspect state, tool activity, a pending question, or a cited result. |
+| `POST /api/v1/agent/tasks/<id>/answer` | Send `question_id` and `answer` to continue a waiting task. |
+| `POST /api/v1/agent/tasks/<id>/sources/<document_id>/revoke` | Withdraw the task's access to a selected source. |
+
+The worker allows up to 16 selected documents and 12 model calls per task,
+including calls repeated after a restart. It returns at most six search
+matches per call. If the task runs out of budget, it stops instead of asking
+the model to guess.
+
+The worker checks permissions before each model request and again before
+publishing a response. If selected evidence changes or is revoked, the task
+can stop rather than replay stale context. Dependent questions and results
+are withheld. Revocation cannot recall data already admitted to a request.
