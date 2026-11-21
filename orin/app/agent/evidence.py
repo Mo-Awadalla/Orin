@@ -1,0 +1,115 @@
+import hashlib
+import json
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import TypedDict
+
+from sqlalchemy import Integer, column, func, select, values
+
+from ..extensions import db
+from ..models import Document, DocumentStatus, ScanStatus, User
+
+
+PASSAGE_SIZE = 1_200
+PASSAGE_STRIDE = 800
+MAX_SEARCH_RESULTS = 6
+MAX_QUERY_TERMS = 8
+WORDS = re.compile(r"[^\W_]+")
+
+
+class Locator(TypedDict):
+    document_id: int
+    start: int
+
+
+@dataclass(frozen=True)
+class Source:
+    version: str
+    name: str
+    eligible: bool
+
+
+def lock_owner(owner_id: int, tenant_id: int) -> bool:
+    return db.session.scalar(select(User.id).where(
+        User.id == owner_id, User.tenant_id == tenant_id, User.is_active.is_(True),
+    ).with_for_update(read=True)) is not None
+
+
+def lock_sources(tenant_id: int, ids: list[int]) -> dict[int, Source]:
+    if not ids:
+        return {}
+    content_digest = func.encode(func.sha256(func.convert_to(Document.extracted_text, "UTF8")), "hex")
+    has_text = func.btrim(Document.extracted_text, " \t\r\n") != ""
+    rows = db.session.execute(select(
+        Document.id, content_digest, Document.original_name, Document.status, Document.scan_status, has_text,
+    ).where(Document.tenant_id == tenant_id, Document.id.in_(ids)).order_by(Document.id).with_for_update(read=True))
+    sources = {}
+    for doc_id, digest, name, status, scan, has_content in rows:
+        version = hashlib.sha256(json.dumps([digest, name, status, scan]).encode("utf-8")).hexdigest()
+        eligible = bool(has_content and status == DocumentStatus.COMPLETED and scan == ScanStatus.CLEAN)
+        sources[doc_id] = Source(version, name, eligible)
+    return sources
+
+
+def versions(sources: dict[int, Source]) -> dict[str, str]:
+    return {str(doc_id): source.version for doc_id, source in sources.items()}
+
+
+def passage_ref(task_id: str, sources: dict[int, Source], locator: Locator) -> str:
+    doc_id = locator["document_id"]
+    return hashlib.sha256(f"{task_id}:{doc_id}:{sources[doc_id].version}:{locator['start']}".encode()).hexdigest()
+
+
+def _eligible(tenant_id: int):
+    return (
+        Document.tenant_id == tenant_id, Document.status == DocumentStatus.COMPLETED,
+        Document.scan_status == ScanStatus.CLEAN,
+    )
+
+
+def _load_passages(tenant_id: int, locators: set[tuple[int, int]]) -> dict[tuple[int, int], str]:
+    if not locators:
+        return {}
+    requested = values(column("document_id", Integer), column("start", Integer), name="requested_passages").data(
+        sorted(locators),
+    )
+    rows = db.session.execute(select(
+        Document.id, requested.c.start, func.substring(Document.extracted_text, requested.c.start, PASSAGE_SIZE),
+    ).select_from(Document).join(requested, Document.id == requested.c.document_id).where(*_eligible(tenant_id)))
+    return {(doc_id, start): text for doc_id, start, text in rows if text}
+
+
+def read_passages(tenant_id: int, issued: dict[str, Locator]) -> dict[str, str]:
+    locations = {ref: (locator["document_id"], locator["start"]) for ref, locator in issued.items()}
+    passages = _load_passages(tenant_id, set(locations.values()))
+    return {ref: passages[location] for ref, location in locations.items() if location in passages}
+
+
+def search_passages(tenant_id: int, sources: dict[int, Source], query: str) -> list[Locator]:
+    terms = tuple(dict.fromkeys(WORDS.findall(query.lower())))[:MAX_QUERY_TERMS]
+    eligible_ids = [doc_id for doc_id, source in sources.items() if source.eligible]
+    if not terms or not eligible_ids:
+        return []
+    patterns = [(rf"\m{term}\M", 1) for term in terms]
+    if len(terms) == 1:
+        patterns.extend((patterns[0][0], occurrence) for occurrence in range(2, MAX_SEARCH_RESULTS + 1))
+    rows = db.session.execute(select(Document.id, *(
+        func.regexp_instr(Document.extracted_text, pattern, 1, occurrence, 0, "i")
+        for pattern, occurrence in patterns
+    )).where(Document.id.in_(eligible_ids), *_eligible(tenant_id)))
+    candidates = {
+        (doc_id, 1 + (position - 1) // PASSAGE_STRIDE * PASSAGE_STRIDE)
+        for doc_id, *positions in rows for position in positions if position and position > 0
+    }
+    passages = _load_passages(tenant_id, candidates)
+
+    def rank(item):
+        (doc_id, start), text = item
+        words = Counter(WORDS.findall(text.lower()))
+        return -sum(term in words for term in terms), -sum(words[term] for term in terms), doc_id, start
+
+    return [
+        {"document_id": doc_id, "start": start}
+        for (doc_id, start), _ in sorted(passages.items(), key=rank)[:MAX_SEARCH_RESULTS]
+    ]

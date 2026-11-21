@@ -22,11 +22,13 @@ def create_app():
     origins = [origin.strip() for origin in cors_origins.split(",") if origin.strip()]
     CORS(app, resources={r"/api/*": {"origins": origins or []}})
 
+    from .agent import init_agent
     from .api.routes import api_bp
     from .main.routes import main_bp
 
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp, url_prefix="/api/v1")
+    init_agent(app)
 
     from .jobs import jobs_cli
     app.cli.add_command(jobs_cli)
