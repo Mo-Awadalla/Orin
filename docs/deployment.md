@@ -79,3 +79,60 @@ Recommended components:
 - Take database/storage backups before migrations.
 - Roll back app and worker image together.
 - If a migration is not reversible, restore from the backup taken before deployment.
+
+## 6. Run proactive watches
+
+A watch is a standing instruction over explicitly selected Orin documents. The
+worker checks those documents after the user leaves. Results stay private to
+the watch owner. The watch never edits a document or sends a message.
+
+This worker requires PostgreSQL and a model endpoint that supports Chat
+Completions with JSON output. Set `ORIN_WATCH_MODEL` and `ORIN_WATCH_API_KEY`
+in the worker's environment. Set `ORIN_WATCH_BASE_URL` if you use a different
+endpoint. The default is `https://api.openai.com/v1`.
+
+The worker sends permitted document text and review notes to that endpoint.
+Approve the provider for those records before starting the worker. Keep the
+key in a secret manager. This version follows the application's tenant-level
+document access rules. It does not add matter-level permissions.
+
+Start the application and let it apply migrations before starting the watch
+worker:
+
+```bash
+docker compose up -d --build
+docker compose --profile watches up -d watch-worker
+```
+
+Outside Compose, apply the migrations and run
+`flask --app run.py watches work`. Redis and the OCR worker still handle
+document processing. Neither runs the watches.
+
+Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
+
+```json
+{
+  "instruction": "Tell me when a decision changes",
+  "source_document_ids": [12, 19],
+  "trigger": {"kind": "on_change"},
+  "confirmed": true
+}
+```
+
+An `on_change` watch records a baseline before reporting changes. It compares
+the latest saved document state and can miss intermediate edits between checks.
+To run on the clock even when no source changes, provide a weekly trigger such
+as `{"kind":"weekly","weekday":4,"time":"09:00","timezone":"America/New_York"}`.
+Monday is `0`. Friday is `4`. A weekly watch skips a local time that does not
+exist on a daylight-saving transition and runs once if the time repeats.
+
+Read private results at `GET /api/v1/watches/<id>/runs`. An incomplete check
+does not mean nothing changed. Stop the watch and block access to its prior
+results with `POST /api/v1/watches/<id>/revoke`. The watch cannot recall data
+already sent to the configured model or previously read by the user.
+
+The worker needs completed, scanned documents with readable text. Each watch
+accepts up to 16 documents and 32 KiB of combined source data per scan. A
+failed or incomplete weekly check retries once after a minute in the same
+scheduled slot. A change watch waits a minute after failed or incomplete
+checks instead of repeating requests on every poll.
