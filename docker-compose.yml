@@ -4,13 +4,13 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-legaldocuman}
+      POSTGRES_DB: ${POSTGRES_DB:-orin}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-legaldocuman}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-orin}"]
       interval: 3s
       timeout: 3s
       retries: 5
@@ -24,13 +24,13 @@ services:
     command: redis-server --appendonly yes
 
   app:
-    image: "${LEGALDOCUMAN_IMAGE:-legaldocuman:local}"
+    image: "${ORIN_IMAGE:-orin:local}"
     build: .
     ports:
       - "${APP_PORT:-5000}:5000"
     environment:
       APP_ENV: ${APP_ENV:-local}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/legaldocuman}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/orin}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JOB_BACKEND: ${JOB_BACKEND:-rq}
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
@@ -50,7 +50,7 @@ services:
       NVIDIA_OCR_MODEL: ${NVIDIA_OCR_MODEL:-nvidia/nemotron-ocr-v2}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       S3_BUCKET: ${S3_BUCKET:-}
-      S3_PREFIX: ${S3_PREFIX:-legaldocuman/uploads}
+      S3_PREFIX: ${S3_PREFIX:-orin/uploads}
       S3_REGION: ${S3_REGION:-us-east-1}
       PROCESSED_FOLDER: ${PROCESSED_FOLDER:-/project/processed}
       UPLOAD_FOLDER: ${UPLOAD_FOLDER:-/project/uploads}
@@ -79,11 +79,11 @@ services:
       retries: 10
 
   worker:
-    image: "${LEGALDOCUMAN_IMAGE:-legaldocuman:local}"
+    image: "${ORIN_IMAGE:-orin:local}"
     build: .
     environment:
       APP_ENV: ${APP_ENV:-local}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/legaldocuman}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/orin}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       JOB_BACKEND: ${JOB_BACKEND:-rq}
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
@@ -94,7 +94,7 @@ services:
       NVIDIA_OCR_MODEL: ${NVIDIA_OCR_MODEL:-nvidia/nemotron-ocr-v2}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       S3_BUCKET: ${S3_BUCKET:-}
-      S3_PREFIX: ${S3_PREFIX:-legaldocuman/uploads}
+      S3_PREFIX: ${S3_PREFIX:-orin/uploads}
       S3_REGION: ${S3_REGION:-us-east-1}
       PROCESSED_FOLDER: ${PROCESSED_FOLDER:-/project/processed}
       UPLOAD_FOLDER: ${UPLOAD_FOLDER:-/project/uploads}
@@ -114,7 +114,7 @@ services:
     volumes:
       - processed:/project/processed
       - uploads:/project/uploads
-    command: python -m legaldocuman.app.worker
+    command: python -m orin.app.worker
     healthcheck:
       test: ["CMD-SHELL", "flask --app run.py jobs health"]
       interval: 15s

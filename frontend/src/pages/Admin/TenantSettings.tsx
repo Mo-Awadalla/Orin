@@ -34,7 +34,7 @@ export default function TenantSettings() {
 
   return (
     <>
-      <PageMeta title="Tenant Settings | LegalDocuMan" description="Tenant administration" />
+      <PageMeta title="Tenant Settings | Orin" description="Tenant administration" />
       <div className="max-w-3xl rounded-xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]">
         <h1 className="text-2xl font-semibold text-gray-800 dark:text-white/90">Tenant Settings</h1>
         <p className="mt-1 text-sm text-gray-500">Manage the tenant profile stored by the backend.</p>

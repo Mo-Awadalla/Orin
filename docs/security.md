@@ -1,6 +1,6 @@
 # Security Notes
 
-LegalDocuMan processes legal documents that may contain privileged, confidential, or regulated data. Treat every deployment as sensitive.
+Orin processes legal documents that may contain privileged, confidential, or regulated data. Treat every deployment as sensitive.
 
 ## Secrets
 

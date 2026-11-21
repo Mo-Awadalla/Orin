@@ -1,7 +1,12 @@
-.PHONY: test-backend lint-frontend build-frontend docker-check docker-build verify
+.PHONY: test-backend lint-backend lint-frontend build-frontend docker-check docker-build verify
+
+PYTHON ?= python3
 
 test-backend:
 	python -m pytest tests
+
+lint-backend:
+	$(PYTHON) scripts/lint_lifecycle.py
 
 lint-frontend:
 	npm --prefix frontend run lint
@@ -15,4 +20,4 @@ docker-check:
 docker-build:
 	docker build .
 
-verify: test-backend lint-frontend build-frontend docker-check
+verify: lint-backend test-backend lint-frontend build-frontend docker-check

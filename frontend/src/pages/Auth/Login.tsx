@@ -29,12 +29,12 @@ export default function Login() {
 
   return (
     <>
-      <PageMeta title="Login | LegalDocuMan" description="Login" />
+      <PageMeta title="Login | Orin" description="Login" />
       <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4 dark:bg-gray-950">
         <div className="w-full max-w-md rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
           <div className="mb-6">
             <h1 className="text-2xl font-semibold text-gray-800 dark:text-white/90">Sign in</h1>
-            <p className="text-sm text-gray-500 dark:text-gray-400">Use your LegalDocuMan account.</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400">Use your Orin account.</p>
           </div>
           {error && <p className="mb-4 rounded-lg bg-error-50 p-3 text-sm text-error-600">{error}</p>}
           <form onSubmit={submit} className="flex flex-col gap-4">

@@ -11,7 +11,7 @@ export class ApiError extends Error {
 }
 
 export function getAuthToken(): string {
-  return localStorage.getItem("legaldocuman_token") || "";
+  return localStorage.getItem("orin_token") || "";
 }
 
 function authHeaders(): HeadersInit {
@@ -189,12 +189,12 @@ export async function login(email: string, password: string) {
     body: JSON.stringify({ email, password }),
   });
   const data = await handleResponse<{ token: string; user: CurrentUser }>(response);
-  localStorage.setItem("legaldocuman_token", data.token);
+  localStorage.setItem("orin_token", data.token);
   return data;
 }
 
 export function logout() {
-  localStorage.removeItem("legaldocuman_token");
+  localStorage.removeItem("orin_token");
 }
 
 export async function getCurrentUser(): Promise<CurrentUserResponse> {
@@ -327,7 +327,7 @@ export async function downloadDocumentsExport(params?: { status?: string; search
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "legaldocuman-documents.csv";
+  link.download = "orin-documents.csv";
   document.body.appendChild(link);
   link.click();
   link.remove();

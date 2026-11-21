@@ -78,7 +78,7 @@ export default function DocumentsList() {
 
   return (
     <>
-      <PageMeta title="Documents | LegalDocuMan" description="Browse all processed documents" />
+      <PageMeta title="Documents | Orin" description="Browse all processed documents" />
       <div className="flex flex-col gap-6">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>

@@ -69,7 +69,7 @@ def _rate_limited(app, bucket_name: str, limit: int) -> bool:
         return False
     window = int(app.config.get("RATE_LIMIT_WINDOW_SECONDS", 60))
     now = time.monotonic()
-    store = app.extensions.setdefault("legaldocuman_rate_limits", {})
+    store = app.extensions.setdefault("orin_rate_limits", {})
     key = (bucket_name, _client_key())
     entries = [ts for ts in store.get(key, []) if now - ts < window]
     if len(entries) >= limit:

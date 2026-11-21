@@ -1,6 +1,6 @@
 # Security Policy
 
-LegalDocuMan processes legal documents that may contain confidential terms, signatures, party names, and business data. Treat all uploads, processed files, extracted text, metadata, logs, and databases as sensitive.
+Orin processes legal documents that may contain confidential terms, signatures, party names, and business data. Treat all uploads, processed files, extracted text, metadata, logs, and databases as sensitive.
 
 ## Reporting a vulnerability
 

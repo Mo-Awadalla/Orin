@@ -1,8 +1,8 @@
 from rq import SimpleWorker
 from rq.job import Job
 
-from legaldocuman.app.job_ids import rq_job_id
-from legaldocuman.app.worker import CapableWorker
+from orin.app.job_ids import rq_job_id
+from orin.app.worker import CapableWorker
 
 
 def test_supported_rq_accepts_deterministic_document_job_ids():
@@ -23,7 +23,7 @@ def test_capabilities_are_published_only_after_rq_worker_registration(monkeypatc
     events = []
     worker = CapableWorker.__new__(CapableWorker)
     worker.connection = RecordingConnection(events)
-    worker.capability_key = "legaldocuman:worker:test-worker"
+    worker.capability_key = "orin:worker:test-worker"
     worker.capability_ttl = 75
     worker.capability_payload = '{"ocr": true, "signature": true}'
 
@@ -35,7 +35,7 @@ def test_capabilities_are_published_only_after_rq_worker_registration(monkeypatc
         ("birth",),
         (
             "capabilities",
-            "legaldocuman:worker:test-worker",
+            "orin:worker:test-worker",
             75,
             '{"ocr": true, "signature": true}',
         ),

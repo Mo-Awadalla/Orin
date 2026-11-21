@@ -1,9 +1,9 @@
 """Smoke tests for the Flask document API foundation."""
 import io
 
-from legaldocuman.app import create_app
-from legaldocuman.app.extensions import db
-from legaldocuman.app.models import Document
+from orin.app import create_app
+from orin.app.extensions import db
+from orin.app.models import Document
 
 
 STATIC_UPLOAD = lambda doc_id: None
@@ -20,7 +20,7 @@ def _make_app(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "test-secret")
     monkeypatch.setenv("ALLOW_OPEN_DEV_MODE", "1")
 
-    import legaldocuman.app.api.routes as api_routes
+    import orin.app.api.routes as api_routes
     monkeypatch.setattr(api_routes, "process_document_async", STATIC_UPLOAD)
 
     app = create_app()

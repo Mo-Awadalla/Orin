@@ -1,6 +1,6 @@
 # SaaS Readiness Checklist
 
-Use this checklist before running LegalDocuMan as a shared pilot or SaaS service. The repository defaults are safe placeholders only; put real values in `.env`, CI/CD secrets, or your hosting secret manager.
+Use this checklist before running Orin as a shared pilot or SaaS service. The repository defaults are safe placeholders only; put real values in `.env`, CI/CD secrets, or your hosting secret manager.
 
 ## Environment and configuration
 
@@ -16,7 +16,7 @@ Use this checklist before running LegalDocuMan as a shared pilot or SaaS service
 ## Operational checks
 
 - Run database migrations before serving traffic: `flask --app run.py db upgrade`.
-- Start at least one worker: `python -m legaldocuman.app.worker`.
+- Start at least one worker: `python -m orin.app.worker`.
 - Verify upload, job polling, document detail, and download-token flows with a non-sensitive test document.
 - Confirm upload size limits with `MAX_UPLOAD_MB`.
 - Confirm logs do not print secrets, document contents, or privileged legal terms unnecessarily.
