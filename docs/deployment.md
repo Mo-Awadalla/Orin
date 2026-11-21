@@ -80,40 +80,59 @@ Recommended components:
 - Roll back app and worker image together.
 - If a migration is not reversible, restore from the backup taken before deployment.
 
-## 6. Run the headless agent
+## 6. Run proactive watches
 
-The agent takes a goal and documents selected by a signed-in user. It can
-search those documents, read excerpts, ask the owner a question, and return a
-cited result. It cannot edit documents or send messages.
+A watch is a standing instruction over explicitly selected Orin documents. The
+worker checks those documents after the user leaves. Results stay private to
+the watch owner. The watch never edits a document or sends a message.
 
-Use PostgreSQL 15 or later and a Chat Completions endpoint with function tool
-support.
-Set `ORIN_AGENT_BASE_URL`, `ORIN_AGENT_MODEL`, and `ORIN_AGENT_API_KEY` in the
-agent worker's environment. Keep the key in a secret manager or a local secret
-file outside the repository. The worker sends authorized excerpts to that
-endpoint. Use fictional records until the provider is approved for the data.
-A loopback HTTP endpoint can exercise the protocol without a commercial key.
+This worker requires PostgreSQL and a model endpoint that supports Chat
+Completions with JSON output. Set `ORIN_WATCH_MODEL` and `ORIN_WATCH_API_KEY`
+in the worker's environment. Set `ORIN_WATCH_BASE_URL` if you use a different
+endpoint. The default is `https://api.openai.com/v1`.
+
+The worker sends permitted document text and review notes to that endpoint.
+Approve the provider for those records before starting the worker. Keep the
+key in a secret manager. This version follows the application's tenant-level
+document access rules. It does not add matter-level permissions.
+
+Start the application and let it apply migrations before starting the watch
+worker:
 
 ```bash
-flask --app run.py db upgrade
-flask --app run.py agent work
+docker compose up -d --build
+docker compose --profile watches up -d watch-worker
 ```
 
-Use a user bearer token for these requests. A shared API key cannot own a task.
+Outside Compose, apply the migrations and run
+`flask --app run.py watches work`. Redis and the OCR worker still handle
+document processing. Neither runs the watches.
 
-| Request | Behavior |
-| --- | --- |
-| `POST /api/v1/agent/tasks` | Send `goal` and `source_document_ids` to queue a task. |
-| `GET /api/v1/agent/tasks/<id>` | Inspect state, tool activity, a pending question, or a cited result. |
-| `POST /api/v1/agent/tasks/<id>/answer` | Send `question_id` and `answer` to continue a waiting task. |
-| `POST /api/v1/agent/tasks/<id>/sources/<document_id>/revoke` | Withdraw the task's access to a selected source. |
+Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
 
-The worker allows up to 16 selected documents and 12 model calls per task,
-including calls repeated after a restart. It returns at most six search
-matches per call. If the task runs out of budget, it stops instead of asking
-the model to guess.
+```json
+{
+  "instruction": "Tell me when a decision changes",
+  "source_document_ids": [12, 19],
+  "trigger": {"kind": "on_change"},
+  "confirmed": true
+}
+```
 
-The worker checks permissions before each model request and again before
-publishing a response. If selected evidence changes or is revoked, the task
-can stop rather than replay stale context. Dependent questions and results
-are withheld. Revocation cannot recall data already admitted to a request.
+An `on_change` watch records a baseline before reporting changes. It compares
+the latest saved document state and can miss intermediate edits between checks.
+To run on the clock even when no source changes, provide a weekly trigger such
+as `{"kind":"weekly","weekday":4,"time":"09:00","timezone":"America/New_York"}`.
+Monday is `0`. Friday is `4`. A weekly watch skips a local time that does not
+exist on a daylight-saving transition and runs once if the time repeats.
+
+Read private results at `GET /api/v1/watches/<id>/runs`. An incomplete check
+does not mean nothing changed. Stop the watch and block access to its prior
+results with `POST /api/v1/watches/<id>/revoke`. The watch cannot recall data
+already sent to the configured model or previously read by the user.
+
+The worker needs completed, scanned documents with readable text. Each watch
+accepts up to 16 documents and 32 KiB of combined source data per scan. A
+failed or incomplete weekly check retries once after a minute in the same
+scheduled slot. A change watch waits a minute after failed or incomplete
+checks instead of repeating requests on every poll.
