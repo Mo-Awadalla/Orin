@@ -4,7 +4,7 @@ FROM node:20-alpine AS frontend-build
 WORKDIR /frontend
 
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+RUN npm ci --no-audit
 
 COPY frontend/ ./
 RUN npm run build
@@ -33,13 +33,10 @@ RUN pip install --no-cache-dir \
 
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
-
-COPY --from=frontend-build /frontend/dist /project/frontend/dist
-
 RUN mkdir -p /project/models && \
-    curl -L -o /project/models/checkpoint_best_total.pth \
-    "https://huggingface.co/Mo-Awadalla/orin-rfdetr/resolve/main/checkpoint_best_total.pth"
+    curl -fsSL -o /project/models/checkpoint_best_total.pth \
+    "https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr/resolve/4564bb60366fe472b83db5facf100a13b6bbaef2/checkpoint_best_total.pth" && \
+    echo "b7df9809935b4a7db5e26be0db786099e045bfc6a92486facd1dc811dbd916c2  /project/models/checkpoint_best_total.pth" | sha256sum -c -
 
 # Small LM for document type + vendor extraction.  Starts empty — the
 # fine-tuning script (scripts/finetune_model.py) populates
@@ -48,6 +45,9 @@ RUN mkdir -p /project/models && \
 RUN mkdir -p /project/models/small_lm
 
 RUN mkdir -p /project/processed /project/uploads
+
+COPY . .
+COPY --from=frontend-build /frontend/dist /project/frontend/dist
 
 EXPOSE 5000
 
