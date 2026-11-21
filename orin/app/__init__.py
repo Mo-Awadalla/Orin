@@ -24,12 +24,15 @@ def create_app():
 
     from .api.routes import api_bp
     from .main.routes import main_bp
+    from .watches import watches_bp, watches_cli
 
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp, url_prefix="/api/v1")
+    app.register_blueprint(watches_bp)
 
     from .jobs import jobs_cli
     app.cli.add_command(jobs_cli)
+    app.cli.add_command(watches_cli)
 
     @app.before_request
     def assign_correlation_id():

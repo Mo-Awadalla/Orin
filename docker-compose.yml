@@ -121,6 +121,26 @@ services:
       timeout: 10s
       retries: 10
 
+  watch-worker:
+    profiles: ["watches"]
+    image: "${ORIN_IMAGE:-orin:local}"
+    build: .
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db:5432/orin}
+      AUTO_CREATE_DB: "0"
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      API_KEY: ${API_KEY:-change-me-in-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5000,http://localhost:5173}
+      ORIN_WATCH_BASE_URL: ${ORIN_WATCH_BASE_URL:-https://api.openai.com/v1}
+      ORIN_WATCH_MODEL: ${ORIN_WATCH_MODEL:-}
+      ORIN_WATCH_API_KEY: ${ORIN_WATCH_API_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: flask --app run.py watches work
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
