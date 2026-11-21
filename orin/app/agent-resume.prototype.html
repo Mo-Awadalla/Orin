@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orin · Agent resume prototype</title>
+<style>
+  :root { color-scheme: light; --paper:#f8f7f1; --sheet:#fffef9; --ink:#182822; --muted:#505e56; --line:#cbd1c6; --accent:#145348; --wash:#e6eee7; font:15px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--paper); }
+  * { box-sizing:border-box; }
+  body { margin:0; }
+  main { max-width:1100px; margin:auto; padding:clamp(16px,4vw,46px); }
+  header { border-bottom:2px solid var(--ink); padding-bottom:18px; margin-bottom:22px; }
+  h1,h2 { font-family:Georgia,serif; margin:0; font-weight:normal; line-height:1.12; }
+  h1 { font-size:clamp(2rem,5vw,3.5rem); letter-spacing:-.03em; }
+  h2 { font-size:1.53rem; margin-bottom:12px; }
+  p { margin:.55rem 0 0; max-width:70ch; }
+  .muted, small { color:var(--muted); }
+  .layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:24px; align-items:start; }
+  section { min-width:0; }
+  .sheet { background:var(--sheet); border:1px solid var(--line); border-radius:12px; padding:18px; }
+  dl { display:grid; grid-template-columns:minmax(6.5rem,.43fr) minmax(0,1fr); gap:7px 12px; margin:0; }
+  dt { color:var(--muted); }
+  dd { margin:0; overflow-wrap:anywhere; }
+  .sources { padding:0; list-style:none; margin:12px 0 0; border-top:1px solid var(--line); }
+  .sources li { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+  #feedback { min-height:3em; margin-bottom:12px; }
+  #packet { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--paper); border:1px solid var(--line); padding:12px; margin:9px 0 0; min-height:7rem; font:inherit; }
+  .verdict { padding:5px 8px; background:var(--wash); border-radius:4px; font-weight:650; }
+  .verdict[data-risk="true"] { background:var(--ink); color:var(--sheet); }
+  .controls { display:flex; flex-wrap:wrap; gap:7px; }
+  button { font:inherit; cursor:pointer; min-height:40px; color:var(--ink); background:var(--sheet); border:1px solid var(--line); border-radius:6px; padding:7px 10px; text-align:left; }
+  button:hover:not(:disabled) { border-color:var(--accent); background:var(--wash); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+  button.primary, [role="tab"][aria-selected="true"] { background:var(--accent); color:white; border-color:var(--accent); }
+  button.primary:hover { background:#194b42; }
+  button:disabled { cursor:default; color:var(--muted); }
+  .labs { border-top:1px solid var(--line); margin-top:24px; padding-top:20px; }
+  .tabs { margin:8px 0 12px; }
+  #walk { padding:0 0 0 24px; margin:.7rem 0 0; }
+  #walk li { margin:5px 0; }
+  details { margin-top:20px; border-top:1px solid var(--line); padding-top:12px; }
+  summary { cursor:pointer; font-weight:650; }
+  footer { border-top:1px solid var(--line); margin-top:20px; padding-top:10px; }
+  ::selection { background:var(--wash); color:var(--ink); }
+  @media(max-width:760px) { .layout { grid-template-columns:1fr; gap:12px; } .sheet { padding:13px; } }
+</style>
+<main>
+  <header>
+    <h1>Orin agent resume prototype</h1>
+    <p>Can Orin pick up a task after a restart without bringing a revoked document back into the model’s context? Drive a simulated task and inspect the exact text prepared for its next model call.</p>
+    <p class="muted">Disposable logic demo. Fictional records, simulated tool calls, no network or database.</p>
+  </header>
+  <p id="feedback" role="status">The agent has a goal. Start with a guided walkthrough or drive it yourself.</p>
+  <div class="layout">
+    <section class="sheet" aria-labelledby="state-title">
+      <h2 id="state-title">Task and checkpoint</h2>
+      <dl>
+        <dt>Task</dt><dd id="task"></dd>
+        <dt>State</dt><dd id="phase"></dd>
+        <dt>Worker</dt><dd id="worker"></dd>
+        <dt>Saved evidence</dt><dd id="evidence"></dd>
+        <dt>Saved conclusion</dt><dd id="finding"></dd>
+        <dt>Question</dt><dd id="question"></dd>
+        <dt>User answer</dt><dd id="answer"></dd>
+      </dl>
+      <ul class="sources" id="sources" aria-label="Current source access"></ul>
+    </section>
+    <section class="sheet" aria-labelledby="model-title">
+      <h2 id="model-title">What the model receives</h2>
+      <p id="verdict" class="verdict">No request prepared</p>
+      <pre id="packet">Resume the task to inspect the proposed model request.</pre>
+      <h2 style="margin-top:16px">What the user sees</h2>
+      <p id="result" class="muted">No result delivered.</p>
+    </section>
+  </div>
+  <div class="layout labs">
+    <section aria-labelledby="free-title">
+      <h2 id="free-title">Free play</h2>
+      <div class="controls" id="free"></div>
+    </section>
+    <section aria-labelledby="guided-title">
+      <h2 id="guided-title">Guided walkthroughs</h2>
+      <div class="controls tabs" role="tablist" aria-label="Walkthrough" id="tabs"></div>
+      <div role="tabpanel" id="walk-panel">
+        <p id="scenario"></p>
+        <p><button id="start" class="primary" type="button">Start walkthrough</button></p>
+        <ol id="walk"></ol>
+      </div>
+    </section>
+  </div>
+  <details><summary>Activity log</summary><ol id="activity"></ol></details>
+  <footer><small>The replay walkthrough deliberately violates the proposed rule. It does not model a live provider, database, or production permission system.</small></footer>
+</main>
+<script>
+  const Logic = (() => {
+    const docs = {
+      a: { id:'a', name:'Services Agreement', version:1, text:'Give notice 30 calendar days before renewal.' },
+      b: { id:'b', name:'Signed Addendum', version:2, text:'Give notice 10 business days before renewal.' },
+    };
+    const goal = 'Which notice rule governs the renewal?';
+    const finding = { text:'The agreement and addendum give different notice periods.', refs:['a','b'] };
+    const conflict = 'Which document governs the notice period?';
+    const answer = 'Use the signed addendum.';
+    const stopped = 'I can’t complete this task. The signed addendum you selected is no longer available to me.';
+    const make = (policy='check') => ({ policy, phase:'ready', generation:1, allowed:['a','b'], checkpoint:{ refs:[], finding:null, question:null, answer:null, savedPassages:[] }, packet:null, result:null, log:[] });
+    const record = (state, text) => ({ ...state, log:[...state.log,text] });
+    const permitted = (state, refs) => refs.every(id => state.allowed.includes(id));
+    const next = (state, action) => {
+      const c = state.checkpoint;
+      if (action === 'reset') return make(state.policy);
+      if (action === 'restart') return record({ ...state, generation:state.generation+1, packet:null, phase:state.phase === 'prepared' ? 'queued' : state.phase }, 'Worker restarted. The durable task survived; the in-memory request was discarded.');
+      if (action === 'revoke') {
+        if (!state.allowed.includes('b')) return record(state, 'The signed addendum is already revoked.');
+        const result = state.result?.refs.includes('b') ? { text:'This result is no longer visible because its evidence access changed.', refs:[] } : state.result;
+        return record({ ...state, allowed:state.allowed.filter(id => id !== 'b'), result }, 'Access to the signed addendum was revoked. The saved reference does not grant access.');
+      }
+      if (action === 'step') {
+        if (state.phase === 'ready') return record({ ...state, phase:'searched' }, 'Search documents: returned references available to the task.');
+        if (state.phase === 'searched' || state.phase === 'read-one') {
+          const id = state.phase === 'searched' ? 'a' : 'b';
+          if (!permitted(state,[id])) return record({ ...state, phase:'blocked', result:{ text:stopped, refs:[] } }, 'Read passage: the source is no longer allowed.');
+          return record({ ...state, phase:id === 'a' ? 'read-one':'compared', checkpoint:{ ...c, refs:[...c.refs,id], savedPassages:state.policy === 'replay' ? [...c.savedPassages,docs[id]] : [] } }, `Read passage: ${docs[id].name}, version ${docs[id].version}.`);
+        }
+        if (state.phase === 'compared') {
+          if (!permitted(state,finding.refs)) return record({ ...state, phase:'blocked', result:{ text:stopped, refs:[] } }, 'The comparison needs evidence the task can no longer read.');
+          return record({ ...state, phase:'waiting', checkpoint:{ ...c, finding, question:conflict } }, 'Ask user: Orin found conflicting notice periods. The worker can stop while it waits.');
+        }
+        return record(state,'No investigation step is available in this state.');
+      }
+      if (action === 'answer') {
+        if (state.phase !== 'waiting') return record(state,'There is no pending question to answer.');
+        return record({ ...state, phase:'queued', checkpoint:{ ...c, answer } }, 'The user answered: “Use the signed addendum.” An answer does not restore access.');
+      }
+      if (action === 'resume') {
+        if (state.phase !== 'queued') return record(state,'Resume becomes available after the user answers.');
+        const sources = state.policy === 'replay' ? c.savedPassages : c.refs.filter(id => permitted(state,[id])).map(id => docs[id]);
+        const conclusion = c.finding && (state.policy === 'replay' || permitted(state,c.finding.refs)) ? c.finding.text : null;
+        const leaks = sources.some(doc => !permitted(state,[doc.id])) || Boolean(conclusion && !permitted(state,c.finding.refs));
+        const packet = { sources, conclusion, leaks, allowedAtBuild:[...state.allowed] };
+        if (state.policy === 'check' && !permitted(state,['b'])) {
+          return record({ ...state, phase:'blocked', packet:{ ...packet, sent:false }, result:{ text:stopped, refs:[] } }, 'Resume rebuilt the context. The revoked passage and the comparison were excluded. No model call is needed to report the access problem.');
+        }
+        return record({ ...state, phase:'prepared', packet:{ ...packet, sent:true } }, leaks ? 'Unsafe replay: the simulated model call received a revoked passage before any delivery check.' : 'The next simulated model call received only currently authorized evidence.');
+      }
+      if (action === 'publish') {
+        if (state.phase !== 'prepared') return record(state,'There is no prepared result to deliver.');
+        if (!permitted(state,['b'])) return record({ ...state, phase:'blocked', result:{ text:stopped, refs:[] } }, 'Delivery rechecked access. The result that depended on the addendum was withheld.');
+        return record({ ...state, phase:'done', result:{ text:`${docs.b.text} [Signed Addendum, version 2]`, refs:['b'] } }, 'Delivered one private result with its source.');
+      }
+      return state;
+    };
+    return { docs, goal, make, next };
+  })();
+</script>
+<script>
+  const $ = id => document.getElementById(id);
+  const investigation = [ ['step','Search the documents'], ['step','Read the agreement'], ['step','Read the addendum'], ['step','Ask which document governs'] ];
+  const scenarios = [
+    { name:'Revoke while waiting', policy:'check', description:'Both passages were available when Orin asked. Revoke the addendum, restart, and answer. Inspect what is excluded and why the task stops.', steps:[...investigation,['revoke','Revoke the addendum'],['restart','Restart the worker'],['answer','Answer: use the addendum'],['resume','Resume with current access']] },
+    { name:'Normal restart', policy:'check', description:'Keep both sources authorized. Restart while Orin is waiting, then answer and verify it resumes the same task.', steps:[...investigation,['restart','Restart the worker'],['answer','Answer: use the addendum'],['resume','Resume the same task'],['publish','Deliver the result']] },
+    { name:'Replay counterexample', policy:'replay', description:'Try the rejected design: save passage text and feed it back from a checkpoint. It leaks before a final delivery check can stop it.', steps:[...investigation,['revoke','Revoke the addendum'],['restart','Restart the worker'],['answer','Answer: use the addendum'],['resume','Replay saved passages'],['publish','Try to deliver the result']] },
+    { name:'Revoke before delivery', policy:'check', description:'Let the model receive authorized evidence, then revoke the addendum before Orin delivers. A delivery check must still hold the result back.', steps:[...investigation,['answer','Answer: use the addendum'],['resume','Prepare the result'],['revoke','Revoke the addendum'],['publish','Try to deliver the result']] },
+  ];
+  const phases = { ready:'Ready to investigate', searched:'Search complete', 'read-one':'Agreement read', compared:'Both passages read', waiting:'Waiting for your answer', queued:'Ready to resume', prepared:'Result prepared', blocked:'Blocked by current access', done:'Delivered' };
+  let current = 0, cursor = -1, state = Logic.make();
+  const button = (label, click) => { const b=document.createElement('button'); b.type='button'; b.textContent=label; b.addEventListener('click',click); return b; };
+  const item = text => { const li=document.createElement('li'); li.textContent=text; return li; };
+  const put = (id, text) => { $(id).textContent=text; };
+  function show() {
+    const c=state.checkpoint;
+    put('task',`ORIN-017 · ${Logic.goal}`);
+    put('phase',phases[state.phase]);
+    put('worker',`Session ${state.generation}`);
+    put('evidence',c.refs.length ? `${c.refs.map(id=>`${Logic.docs[id].name} v${Logic.docs[id].version}`).join('; ')}. ${c.savedPassages.length ? 'Raw passage text also saved.' : 'References only.'}` : 'None yet.');
+    put('finding',c.finding ? 'Conflict recorded. Depends on both sources.' : 'None yet.');
+    put('question',c.question || 'None yet.'); put('answer',c.answer || 'No answer yet.');
+    $('sources').replaceChildren(...Object.values(Logic.docs).map(doc=>item(`${doc.name} v${doc.version} · ${state.allowed.includes(doc.id) ? 'Allowed' : 'Revoked'}`)));
+    put('feedback',state.log.at(-1) || 'The agent has a goal. Start a walkthrough or drive it yourself.');
+    $('activity').replaceChildren(...state.log.map(item));
+    put('result',state.result?.text || 'No result delivered.');
+    const p=state.packet;
+    put('verdict',!p?'No request prepared':p.leaks?'Unsafe replay: revoked evidence sent':!p.sent?'Blocked before model call':'Sent to simulated model');
+    $('verdict').dataset.risk=String(Boolean(p?.leaks));
+    put('packet',!p?'Resume the task to inspect the proposed model request.':[
+      `Goal: ${Logic.goal}`,`User answer: ${c.answer}`, '',
+      ...p.sources.flatMap(doc=>[`${doc.name} v${doc.version}:`,doc.text,'']),
+      `Prior conclusion: ${p.conclusion || 'Excluded or unavailable.'}`,
+      ...(!p.sent?['','Preview only. Nothing sent.']:[]),
+      ...(p.sent && state.allowed.length !== p.allowedAtBuild.length ? ['','This request was prepared before the latest access change.'] : []),
+    ].join('\n'));
+  }
+  function drawWalk(focus=false) {
+    const scenario=scenarios[current];
+    put('scenario',scenario.description);
+    $('walk-panel').setAttribute('aria-labelledby',`case-${current}`);
+    $('walk').replaceChildren(...scenario.steps.map(([action,label], index)=>{
+      const li=document.createElement('li');
+      const b=button(index<cursor?'Done: '+label:label,()=>{state=Logic.next(state,action); cursor++; show(); drawWalk(true);});
+      b.disabled=index!==cursor;
+      if (index===cursor) b.className='primary';
+      li.append(b); return li;
+    }));
+    if (focus) ($('walk').querySelector('button:not(:disabled)') || $('start')).focus();
+  }
+  function select(index, focus=false) {
+    current=index; cursor=-1;
+    for (const [i,tab] of [...$('tabs').children].entries()) {
+      tab.setAttribute('aria-selected',String(i===index)); tab.tabIndex=i===index?0:-1;
+      if (focus && i===index) tab.focus();
+    }
+    drawWalk();
+  }
+  for (const [i,scenario] of scenarios.entries()) {
+    const tab=button(scenario.name,()=>select(i));
+    tab.id=`case-${i}`; tab.setAttribute('role','tab'); tab.setAttribute('aria-controls','walk-panel');
+    $('tabs').append(tab);
+  }
+  $('tabs').addEventListener('keydown',event=>{
+    const n=scenarios.length;
+    const destination={ArrowLeft:(current+n-1)%n,ArrowRight:(current+1)%n,Home:0,End:n-1}[event.key];
+    if (destination!==undefined) { event.preventDefault(); select(destination,true); }
+  });
+  $('start').addEventListener('click',()=>{state=Logic.make(scenarios[current].policy); cursor=0; show(); drawWalk(true);});
+  const actions=[['step','Take next investigation step'],['answer','Answer: use the addendum'],['revoke','Revoke the addendum'],['restart','Restart the worker'],['resume','Resume task'],['publish','Try to deliver'],['reset','Reset task']];
+  for (const [action,label] of actions) $('free').append(button(label,()=>{state=Logic.next(state,action); cursor=-1; show(); drawWalk();}));
+  select(0); show();
+</script>
+</html>
