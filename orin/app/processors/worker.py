@@ -14,9 +14,9 @@ from datetime import datetime, timedelta, timezone
 from flask import current_app
 from sqlalchemy import select, update
 
-from legaldocuman.config import Config
-from legaldocuman.intake import DocumentIntake
-from legaldocuman.storage import get_storage_backend, local_file_for_processing
+from orin.config import Config
+from orin.intake import DocumentIntake
+from orin.storage import get_storage_backend, local_file_for_processing
 
 from ..extensions import db
 from ..job_ids import rq_job_id
@@ -84,7 +84,7 @@ def _safe_message(exc):
 
 def _event(event, **fields):
     payload = {"event": event, "timestamp": _now().isoformat(), **{k: v for k, v in fields.items() if v is not None}}
-    logging.getLogger("legaldocuman.jobs").info(json.dumps(payload, sort_keys=True, default=str))
+    logging.getLogger("orin.jobs").info(json.dumps(payload, sort_keys=True, default=str))
 
 
 def process_document_async(job_id):
@@ -124,7 +124,7 @@ def enqueue_rq(job_id, *, replace_existing=False):
         existing.cancel()
         existing.delete()
     rq_job = queue.enqueue(
-        "legaldocuman.app.processors.worker.process_document_job",
+        "orin.app.processors.worker.process_document_job",
         job_id,
         job_id=rq_id,
         job_timeout=int(current_app.config["JOB_TIMEOUT_SECONDS"]),
@@ -359,6 +359,11 @@ def _process_document(job_id):
                attempt=attempt.attempt_number, worker=attempt.worker_name, duration_ms=duration, outcome="completed")
         return result
     except Exception as raw_exc:
+        db.session.rollback()
+        job = _lock_job(job_id)
+        if job is None or job.lease_token != lease_token or job.status != DocumentJobStatus.PROCESSING:
+            db.session.rollback()
+            return None
         exc = _classify_exception(raw_exc)
         duration = int((time.monotonic() - started) * 1000)
         retryable = exc.retryable and job.attempts < job.max_attempts
@@ -393,6 +398,14 @@ def _process_document(job_id):
     finally:
         stop.set()
         heartbeat.join(timeout=2)
+
+
+def _lock_job(job_id):
+    with db.session.no_autoflush:
+        return db.session.execute(
+            select(DocumentJob).where(DocumentJob.id == job_id)
+            .with_for_update().execution_options(populate_existing=True)
+        ).scalar_one_or_none()
 
 
 def _analyze_and_publish(job, doc, lease_token):
@@ -440,7 +453,9 @@ def _analyze_and_publish(job, doc, lease_token):
         with local_file_for_processing(source_key) as source_path, open(source_path, "rb") as source, open(staged_path, "wb") as target:
             while chunk := source.read(1024 * 1024):
                 target.write(chunk)
-        db.session.refresh(job)
+        locked_job = _lock_job(job.id)
+        if locked_job is None:
+            raise TransientProcessingFailure("attempt job no longer exists")
         if job.lease_token != lease_token or job.status != DocumentJobStatus.PROCESSING:
             raise TransientProcessingFailure("attempt lease is no longer active")
         result_key = get_storage_backend().publish_result(staged_path, doc.id, filename)

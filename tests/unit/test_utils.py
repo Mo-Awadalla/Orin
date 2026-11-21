@@ -1,7 +1,7 @@
-"""Tests for legaldocuman.utils helpers."""
+"""Tests for orin.utils helpers."""
 import os
 import pytest
-from legaldocuman.utils import (
+from orin.utils import (
     setup_directories,
     safe_move_file,
     get_unique_filename,

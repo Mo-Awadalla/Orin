@@ -13,11 +13,11 @@ from .models import AuditEvent, Tenant, User, UserRole
 
 
 def _serializer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="legaldocuman-auth")
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="orin-auth")
 
 
 def _download_serializer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="legaldocuman-download")
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="orin-download")
 
 
 def issue_token(user: User) -> str:
@@ -166,11 +166,6 @@ def auth_required(roles: Iterable[UserRole | str] | None = None):
         return wrapped
 
     return decorator
-
-
-# Backwards-compatible alias used by existing routes/tests.
-def api_auth_required(view):
-    return auth_required()(view)
 
 
 def audit(action: str, document_id: int | None = None, details: dict | None = None) -> AuditEvent:

@@ -1,7 +1,7 @@
 """Tests for API-key authentication behavior."""
 import io
 
-from legaldocuman.app import create_app
+from orin.app import create_app
 
 
 def _make_app(tmp_path, monkeypatch):
@@ -12,7 +12,7 @@ def _make_app(tmp_path, monkeypatch):
     monkeypatch.setenv("API_KEY", "secret-token")
     monkeypatch.setenv("JOB_BACKEND", "sync")
 
-    from legaldocuman.config import Config
+    from orin.config import Config
     Config._instance = None
 
     app = create_app()
@@ -31,7 +31,7 @@ def _make_app_without_auth(tmp_path, monkeypatch, allow_open_dev_mode="0"):
     monkeypatch.setenv("ALLOW_OPEN_DEV_MODE", allow_open_dev_mode)
     monkeypatch.setenv("JOB_BACKEND", "sync")
 
-    from legaldocuman.config import Config
+    from orin.config import Config
     Config._instance = None
 
     app = create_app()

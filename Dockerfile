@@ -39,7 +39,7 @@ COPY --from=frontend-build /frontend/dist /project/frontend/dist
 
 RUN mkdir -p /project/models && \
     curl -L -o /project/models/checkpoint_best_total.pth \
-    "https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr/resolve/main/checkpoint_best_total.pth"
+    "https://huggingface.co/Mo-Awadalla/orin-rfdetr/resolve/main/checkpoint_best_total.pth"
 
 # Small LM for document type + vendor extraction.  Starts empty — the
 # fine-tuning script (scripts/finetune_model.py) populates

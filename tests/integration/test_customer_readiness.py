@@ -4,10 +4,10 @@ import shutil
 
 import pytest
 
-from legaldocuman.app import create_app
-from legaldocuman.app.extensions import db
-from legaldocuman.app.models import AuditEvent, Document, Tenant, User, UserRole
-from legaldocuman.config import Config
+from orin.app import create_app
+from orin.app.extensions import db
+from orin.app.models import AuditEvent, Document, Tenant, User, UserRole
+from orin.config import Config
 
 
 def _write_minimal_pdf(path):
@@ -158,7 +158,7 @@ def test_scanned_pdf_fixture_can_be_generated(tmp_path):
 
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed")
 def test_scanned_pdf_fixture_ocr_smoke(tmp_path):
-    from legaldocuman.extractors import TextExtractor
+    from orin.extractors import TextExtractor
 
     pdf_path = tmp_path / "scanned-acme-msa.pdf"
     _write_minimal_pdf(pdf_path)

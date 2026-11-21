@@ -55,3 +55,18 @@ Collect this information without including document contents or secrets:
 - Rotate API keys and admin credentials periodically.
 - Verify backups and restore procedure at least once per pilot phase.
 - Monitor disk/object storage growth and database size.
+
+## Formal lease verification
+
+Before changing lease ownership, stale-job recovery, or result publication, use
+the project-local [verify-document-job-leases skill](../.agents/skills/verify-document-job-leases/SKILL.md):
+
+```bash
+python3.12 .agents/skills/verify-document-job-leases/verify.py
+```
+
+Requires Python 3.12, curl, and Docker. TLC models one job, two attempts, and one
+recovery; it does not contact the running app. Exit 1 reports a counterexample;
+exit 2 indicates source drift or a verification error. The worker reloads and
+locks the job before publishing or recording failure. The check does not
+prove atomicity across the database and storage.

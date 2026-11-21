@@ -10,7 +10,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
-from legaldocuman.storage import get_storage_backend
+from orin.storage import get_storage_backend
 
 from ..auth import (
     api_key_authenticated,
@@ -433,7 +433,7 @@ def upload_file():
         process_document_async(job.id)
     except Exception:
         # The durable PENDING row is intentionally retained for reconciliation.
-        logging.getLogger("legaldocuman.jobs").exception("job enqueue failed", extra={"job_id": job.id})
+        logging.getLogger("orin.jobs").exception("job enqueue failed", extra={"job_id": job.id})
     db.session.refresh(doc)
     db.session.refresh(job)
 

@@ -1,18 +1,18 @@
-"""Tests for legaldocuman classes and functions."""
+"""Tests for orin classes and functions."""
 import os
 import re
 from datetime import datetime
 from unittest.mock import MagicMock, patch, mock_open
 import pytest
 
-import legaldocuman as ld
-from legaldocuman.config import Config
-from legaldocuman.extractors import TextExtractor
-from legaldocuman.classifiers import DocumentTypeClassifier, DocumentStatusClassifier
-from legaldocuman.dates import DateExtractor
-from legaldocuman.vendors import VendorExtractor
-from legaldocuman.processor import DocumentProcessor
-from legaldocuman.utils import normalize_vendor_name, clean_vendor_for_filename
+import orin as ld
+from orin.config import Config
+from orin.extractors import TextExtractor
+from orin.classifiers import DocumentTypeClassifier, DocumentStatusClassifier
+from orin.dates import DateExtractor
+from orin.vendors import VendorExtractor
+from orin.processor import DocumentProcessor
+from orin.utils import normalize_vendor_name, clean_vendor_for_filename
 
 
 # =====================================================================
@@ -418,7 +418,7 @@ class TestDocumentProcessor:
         assert int(id2) == int(id1) + 1
 
     def test_handle_filename_conflict_appends_counter(self, temp_dir):
-        from legaldocuman.utils import resolve_filename_conflict
+        from orin.utils import resolve_filename_conflict
         target = str(temp_dir / "file.txt")
         open(target, 'w').close()
         result = resolve_filename_conflict(target)
@@ -429,7 +429,7 @@ class TestDocumentProcessor:
         processor = DocumentProcessor(input_path)
         file_path = str(temp_dir / "file.pdf")
         open(file_path, 'w').close()
-        from legaldocuman.intake import DocumentRecord
+        from orin.intake import DocumentRecord
         record = DocumentRecord(
             vendor="Acme",
             clean_vendor="Acme",

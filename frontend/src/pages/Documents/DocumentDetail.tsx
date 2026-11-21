@@ -168,7 +168,7 @@ export default function DocumentDetail() {
   if (loading) {
     return (
       <>
-        <PageMeta title="Document | LegalDocuMan" description="Document details" />
+        <PageMeta title="Document | Orin" description="Document details" />
         <div className="flex items-center justify-center py-20">
           <p className="text-gray-500">Loading...</p>
         </div>
@@ -179,7 +179,7 @@ export default function DocumentDetail() {
   if (error || !doc) {
     return (
       <>
-        <PageMeta title="Not Found | LegalDocuMan" description="Document not found" />
+        <PageMeta title="Not Found | Orin" description="Document not found" />
         <div className="flex flex-col items-center justify-center py-20 gap-4">
           <p className="text-error-500">{error || "Document not found"}</p>
           <Link to="/documents" className="text-brand-500 hover:text-brand-600 text-sm">
@@ -192,7 +192,7 @@ export default function DocumentDetail() {
 
   return (
     <>
-      <PageMeta title={`${doc.original_name} | LegalDocuMan`} description="Document details" />
+      <PageMeta title={`${doc.original_name} | Orin`} description="Document details" />
       <div className="flex flex-col gap-6">
         <div className="flex items-center gap-3">
           <Link

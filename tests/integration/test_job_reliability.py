@@ -3,10 +3,10 @@ import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from legaldocuman.app import create_app
-from legaldocuman.app.extensions import db
-from legaldocuman.app.models import Document, DocumentJob, DocumentJobStatus
-from legaldocuman.config import Config
+from orin.app import create_app
+from orin.app.extensions import db
+from orin.app.models import Document, DocumentJob, DocumentJobStatus
+from orin.config import Config
 
 
 class FakeIntake:
@@ -65,7 +65,7 @@ def upload(client, token, correlation="test-correlation"):
 
 def test_source_is_immutable_result_is_deterministic_and_duplicate_delivery_is_safe(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch)
-    import legaldocuman.app.processors.worker as worker
+    import orin.app.processors.worker as worker
     monkeypatch.setattr(worker, "preload_pipeline", lambda: FakeIntake())
     client = app.test_client()
     token = login(client)
@@ -93,7 +93,7 @@ def test_source_is_immutable_result_is_deterministic_and_duplicate_delivery_is_s
 
 def test_transient_failure_schedules_retry_and_terminal_failure_does_not(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch)
-    import legaldocuman.app.processors.worker as worker
+    import orin.app.processors.worker as worker
     client = app.test_client()
     token = login(client)
 
@@ -116,9 +116,35 @@ def test_transient_failure_schedules_retry_and_terminal_failure_does_not(tmp_pat
         assert terminal_job.failure_kind == "extraction_failed"
 
 
+def test_superseded_attempt_cannot_reset_replacement(tmp_path, monkeypatch):
+    app = make_app(tmp_path, monkeypatch)
+    import orin.app.processors.worker as worker
+
+    class SupersededIntake(FakeIntake):
+        def analyze(self, path, vendor_folder):
+            with app.app_context():
+                job = DocumentJob.query.one()
+                _, self.replacement_token = worker._start_attempt(job, job.document)
+            return super().analyze(path, vendor_folder)
+
+    intake = SupersededIntake()
+    monkeypatch.setattr(worker, "preload_pipeline", lambda: intake)
+    client = app.test_client()
+    response = upload(client, login(client))
+    assert response.status_code == 201
+
+    with app.app_context():
+        job = db.session.get(DocumentJob, response.get_json()["job_id"])
+        assert job.lease_token == intake.replacement_token
+        assert job.status == DocumentJobStatus.PROCESSING
+        assert job.document.status.value == "processing"
+        assert job.document.extracted_text is None
+        assert job.document.result_storage_key is None
+
+
 def test_admin_redrive_preserves_history_and_is_idempotent(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch)
-    import legaldocuman.app.processors.worker as worker
+    import orin.app.processors.worker as worker
     monkeypatch.setattr(worker, "preload_pipeline", lambda: FakeIntake(error="corrupt document"))
     client = app.test_client()
     token = login(client)
@@ -139,8 +165,8 @@ def test_admin_redrive_preserves_history_and_is_idempotent(tmp_path, monkeypatch
 
 def test_stale_lease_is_terminal_after_attempt_exhaustion(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch)
-    import legaldocuman.app.processors.worker as worker
-    from legaldocuman.app.jobs import reconcile_jobs
+    import orin.app.processors.worker as worker
+    from orin.app.jobs import reconcile_jobs
 
     monkeypatch.setattr(worker, "preload_pipeline", lambda: FakeIntake(error="initial terminal state"))
     client = app.test_client()

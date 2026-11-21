@@ -1,6 +1,6 @@
 import os
 
-from legaldocuman.config import Config
+from orin.config import Config
 
 
 def _truthy(value):
@@ -50,7 +50,7 @@ def init_app_config(app):
     app.config["ALLOWED_EXTENSIONS"] = set(cfg.SUPPORTED_EXTENSIONS)
     database_url = os.environ.get(
         "DATABASE_URL",
-        "postgresql://postgres:***@localhost:5432/legaldocuman",
+        "postgresql://postgres:***@localhost:5432/orin",
     )
     # SQLAlchemy 2.1 defaults bare PostgreSQL URLs to psycopg 3, but the
     # application installs psycopg2-binary. Preserve explicit driver choices.

@@ -103,7 +103,7 @@ export default function Upload() {
 
   return (
     <>
-      <PageMeta title="Upload Documents | LegalDocuMan" description="Upload documents for processing" />
+      <PageMeta title="Upload Documents | Orin" description="Upload documents for processing" />
       <div className="flex flex-col gap-6">
         <div className="flex flex-col gap-2">
           <h1 className="text-2xl font-semibold text-gray-800 dark:text-white/90">

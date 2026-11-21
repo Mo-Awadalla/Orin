@@ -15,14 +15,14 @@ import time
 from redis import Redis
 from rq import Queue, SimpleWorker
 
-from legaldocuman.app import create_app
-from legaldocuman.app.processors.worker import (
+from orin.app import create_app
+from orin.app.processors.worker import (
     preload_pipeline,
     rq_exception_handler,
     rq_workhorse_killed_handler,
 )
 
-HEARTBEAT_PREFIX = "legaldocuman:worker:"
+HEARTBEAT_PREFIX = "orin:worker:"
 
 
 class CapableWorker(SimpleWorker):

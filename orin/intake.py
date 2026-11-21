@@ -182,7 +182,6 @@ class DocumentIntake:
             doc_type = self.doc_type_classifier.identify_type(text_content, filename)
 
         # Legacy fallback cascade for vendor: folder → filename.
-        # (extract_vendor_from_text is deprecated in the new pipeline.)
         if not vendor_name:
             vendor_name = self.vendor_extractor.extract_vendor_from_folder(vendor_folder) or ""
         if not vendor_name:

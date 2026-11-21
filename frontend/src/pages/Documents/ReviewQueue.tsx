@@ -29,7 +29,7 @@ export default function ReviewQueue() {
 
   return (
     <>
-      <PageMeta title="Review Queue | LegalDocuMan" description="Documents needing human review" />
+      <PageMeta title="Review Queue | Orin" description="Documents needing human review" />
       <div className="flex flex-col gap-6">
         <div>
           <h1 className="text-2xl font-semibold text-gray-800 dark:text-white/90">Review Queue</h1>

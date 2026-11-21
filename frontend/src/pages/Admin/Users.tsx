@@ -45,7 +45,7 @@ export default function Users() {
 
   return (
     <>
-      <PageMeta title="Users | LegalDocuMan" description="User administration" />
+      <PageMeta title="Users | Orin" description="User administration" />
       <div className="flex flex-col gap-6">
         <div>
           <h1 className="text-2xl font-semibold text-gray-800 dark:text-white/90">Users</h1>

@@ -25,7 +25,7 @@ def request(path, *, method="GET", data=None, content_type=None):
 
 
 def upload(path):
-    boundary = f"----legaldocuman-{uuid.uuid4().hex}"
+    boundary = f"----orin-{uuid.uuid4().hex}"
     body = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
         "Content-Type: application/pdf\r\n\r\n"

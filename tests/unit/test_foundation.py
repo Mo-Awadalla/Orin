@@ -1,7 +1,7 @@
 """Tests for pilot-readiness foundation behavior."""
 
-from legaldocuman.backends.nvidia import NvidiaOCRBackend
-from legaldocuman.vendors import VendorExtractor
+from orin.backends.nvidia import NvidiaOCRBackend
+from orin.vendors import VendorExtractor
 
 
 def test_vendor_can_be_inferred_from_upload_filename():
@@ -11,7 +11,7 @@ def test_vendor_can_be_inferred_from_upload_filename():
 
 
 def test_nvidia_backend_is_not_available_until_implemented(monkeypatch):
-    from legaldocuman.config import Config
+    from orin.config import Config
 
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
     Config._instance = None

@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _ANSWER_TEMPLATE = '{{"doc_type": "{doc_type}", "vendor": "{vendor}"}}'
 
 # Instruction used at training and inference time.  Kept in sync with
-# legaldocuman.ml_model._INSTRUCTION.
+# orin.ml_model._INSTRUCTION.
 _INSTRUCTION = (
     "Extract the document type and vendor name from the contract text. "
     "Reply as JSON with keys doc_type and vendor. doc_type is one of "
