@@ -91,10 +91,10 @@ for the same agent that handles direct requests. Only the agent worker sends
 evidence to the model. Configure `ORIN_AGENT_*` as described below and approve
 the endpoint for document text and review notes.
 
-On upgrade, stop the old watch worker and any existing agent workers before
-applying the migration. Move the old `ORIN_WATCH_*` values to `ORIN_AGENT_*`
-if the endpoint supports native function calls. Start the upgraded application
-and let it apply migrations before starting the upgraded workers:
+Before upgrading, stop all old API instances, watch workers, and agent workers.
+Move the old `ORIN_WATCH_*` values to `ORIN_AGENT_*` if the endpoint supports
+native function calls. Start the upgraded application and let it apply migrations.
+Start the upgraded workers only after every API instance is on the new release:
 
 ```bash
 docker compose up -d --build
