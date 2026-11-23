@@ -1,8 +1,44 @@
 # Orin
 
-Intelligent document processing for contracts, agreements, and legal documents. Extracts text, classifies document types, detects execution status, and organizes files automatically — via CLI or REST API.
+Orin is a proactive AI agent for legal teams. Give it a standing instruction
+and choose what it may read and do. Orin follows up when the work changes or
+a deadline approaches, without waiting for a fresh prompt. It shows its
+sources, asks when a decision is needed, and stays quiet when nothing needs
+attention. You can inspect its work and revoke its authority.
 
-## TL;DR — Docker (Fastest)
+## What Orin is built to do
+
+Suppose a signed amendment changes a contract's notice deadline. Orin's goal
+is to show which clause changed, cite both versions, and flag the reminder
+that now needs review. If the documents disagree, Orin should ask which one
+governs. An approval for the old reminder does not authorize a different one.
+Orin should remember when the issue is resolved so it does not keep alerting
+the lawyer about it.
+
+Contract deadlines and private meeting briefs are examples of what the same
+agent can handle, not separate products. The priority is reliable follow-through
+inside the tools legal teams already use. Teams is a candidate interface.
+The legal writing harness comes later, after research with practitioners.
+The default for new documents will be LaTeX where the recipient's workflow
+allows it. Revisions should preserve the format required for review or redlines.
+
+## What works today
+
+- **Document processing.** Orin extracts text and contract metadata, organizes
+  files, and makes processed documents searchable.
+- **Agent and watches on `main`.** A signed-in user can start a read-only agent
+  task or confirm a watch over selected Orin documents. The agent can look up
+  passages, ask a question, resume after an answer, and return a cited result.
+  Watches can check for changes or run weekly.
+- **Shared watch and agent runtime in review.** [PR #11](https://github.com/Mo-Awadalla/Orin/pull/11)
+  makes a watch wake the same agent as a direct request. A live-model run used
+  fictional records to verify two successive changes, citations from both
+  versions, preservation of older reports, and watch revocation. Teams delivery,
+  calendar updates, and other external actions are not part of that proof.
+
+## Run locally with Docker
+
+Authenticate with GitHub before cloning this private repository:
 
 ```bash
 git clone https://github.com/Mo-Awadalla/Orin.git
@@ -10,20 +46,18 @@ cd Orin
 docker compose up --build
 ```
 
-Then upload a document:
+Open [localhost:5000](http://localhost:5000) and sign in with the configured
+bootstrap account to upload a document. The default stack starts document
+processing. See the [deployment guide](docs/deployment.md) for setup and, on
+`main`, the optional watch and headless agent workers. Use fictional documents
+until the model endpoint is approved for your legal data.
 
-```bash
-curl -X POST http://localhost:5000/api/v1/upload \
-  -F "file=@/path/to/your/contract.pdf"
-```
+If you move an existing checkout, keep its Compose project name with
+`docker compose -p <existing-project> up --build` to reuse its volumes.
+See the deployment guide before changing database or storage settings.
+By default, Compose uses the checkout directory name as the project name.
 
-Check processing status:
-
-```bash
-curl http://localhost:5000/api/v1/jobs/<job_id>
-```
-
-## Features
+## Document processing features
 
 - **Document Classification** — auto-detects MSA, SOW, NDA, PO, Amendment, License
 - **Execution Status Detection** — deterministic regex + RF-DETR visual signature detection to distinguish executed (`_final`) from non-executed (`_supporting`) documents. The Docker build downloads the [pinned checkpoint](https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr/tree/4564bb60366fe472b83db5facf100a13b6bbaef2) and verifies its SHA-256. For local development, place the checkpoint at `models/checkpoint_best_total.pth`.
@@ -374,7 +408,7 @@ This system was productized from a script originally built for processing large 
 
 - **Regex + visual ML, not either/or** — Document type classification is pure regex (explainable in audits). Execution status uses both regex (fast, text-based) and RF-DETR (slow but visually detects signature strokes). The regex layer flags execution language; RF-DETR confirms presence of ink signatures on the page. Every decision is traceable: regex matches are logged, RF-DETR detections include confidence scores and bounding boxes.
 
-- **No third-party cloud ML** — Sensitive legal documents should never leave your infrastructure. All processing (OCR, classification, visual signature detection) runs locally — no external API calls to OpenAI, cloud CV services, or third-party providers.
+- **Local document processing.** The default OCR, classification, and signature detection run locally. Model-backed agent features are separate and can send authorized evidence to the configured endpoint.
 
 - **Runs on commodity hardware** — No GPU required. Tesseract OCR runs on CPU. RF-DETR works with CPU-only PyTorch (the Docker image ships the CPU wheel). The system is designed to work on a standard laptop or a modest cloud VM.
 
