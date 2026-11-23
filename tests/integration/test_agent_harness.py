@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -25,6 +26,10 @@ TASKS = "/api/v1/agent/tasks"
 PASSAGE = "The revised deadline is 10 business days. Reference ALOC-2941."
 QUESTION = "Which deadline applies here? Reference ALOC-2941."
 ANSWER = "Use the revised deadline."
+WATCH_CHANGE = "Tell me when the filing decision changes."
+WATCH_DIGEST = "Give me a Friday digest of unresolved items."
+PREVIOUS_DECISION = "The filing decision is to wait for review."
+CURRENT_DECISION = "The filing decision is to proceed on Friday."
 
 
 @pytest.fixture
@@ -93,6 +98,21 @@ def provider(monkeypatch):
             results = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
             if goal == "Try a forged reference":
                 tool, args = "read_passage", {"ref": "a" * 64}
+            elif goal == "Tell me if anything needs attention.":
+                tool, args = "quiet", {}
+            elif goal == WATCH_CHANGE:
+                passages = {row["ref"]: row["text"] for row in results if "text" in row}
+                quotes = (PREVIOUS_DECISION, CURRENT_DECISION)
+                refs = [next((ref for ref, text in passages.items() if quote in text), None) for quote in quotes]
+                if all(refs):
+                    tool, args = "finish", {"text": f"{PREVIOUS_DECISION} {CURRENT_DECISION}", "citations": [
+                        {"ref": ref, "quote": quote} for ref, quote in zip(refs, quotes, strict=True)
+                    ]}
+                elif not results:
+                    tool, args = "search_documents", {"query": "filing decision"}
+                else:
+                    ref = next(row["ref"] for row in results[0]["results"] if row["ref"] not in passages)
+                    tool, args = "read_passage", {"ref": ref}
             elif not results:
                 tool, args = "search_documents", {"query": "deadline"}
             elif "results" in results[-1]:
@@ -100,7 +120,7 @@ def provider(monkeypatch):
             elif goal.startswith("Ask ") and results[-1].get("answer") != ANSWER:
                 tool, args = "ask_user", {"question": QUESTION}
             else:
-                passage = next(row for row in results if row.get("text") == PASSAGE)
+                passage = next(row for row in results if PASSAGE in row.get("text", ""))
                 if goal == "Hold delivery for revocation":
                     in_flight.set()
                     if not release.wait(15):
@@ -137,8 +157,8 @@ def provider(monkeypatch):
 
 
 @contextmanager
-def worker():
-    with subprocess.Popen([sys.executable, "-m", "flask", "--app", "run.py", "agent", "work",
+def worker(group="agent"):
+    with subprocess.Popen([sys.executable, "-m", "flask", "--app", "run.py", group, "work",
                            "--poll-seconds", "0.1"], cwd=ROOT) as process:
         try:
             yield
@@ -229,3 +249,107 @@ def test_agent_resumes_and_revokes_private_document_evidence(agent_app, provider
             )
         blocked(changed)
         assert answer(changed, question).status_code == 409
+
+
+def test_standing_watches_use_the_same_agent_after_restart(agent_app, provider):
+    from orin.app.watches.models import Watch
+
+    client, owner, peer, doc, unreadable = agent_app
+    requests, in_flight, release = provider
+    watches = "/api/v1/watches"
+    document = f"/api/v1/documents/{doc}"
+    assert client.patch(document, headers=owner, json={"review_notes": PREVIOUS_DECISION}).status_code == 200
+
+    def create(goal, trigger, source=doc):
+        response = client.post(watches, headers=owner, json={
+            "instruction": goal, "source_document_ids": [source], "trigger": trigger, "confirmed": True,
+        })
+        assert response.status_code == 201, response.json
+        return response.json["id"]
+
+    def runs(watch_id):
+        response = client.get(f"{watches}/{watch_id}/runs", headers=owner)
+        assert response.status_code == 200
+        return response.json["runs"]
+
+    def wait_for_run(watch_id, predicate):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if row := next((row for row in runs(watch_id) if predicate(row)), None):
+                return row
+            time.sleep(0.07)
+        pytest.fail(f"Expected run did not appear: {runs(watch_id)}")
+
+    def set_due(watch_id, due_at):
+        with client.application.app_context(), db.session.begin():
+            db.session.execute(update(Watch).where(Watch.id == watch_id).values(next_due_at=due_at))
+
+    change = create(WATCH_CHANGE, {"kind": "on_change"})
+    incomplete = create(WATCH_CHANGE, {"kind": "on_change"}, unreadable)
+    weekly_trigger = {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"}
+    weekly = create(WATCH_DIGEST, weekly_trigger)
+    set_due(weekly, datetime.now(timezone.utc) + timedelta(days=1))
+    with worker("watches"):
+        wait_for_run(change, lambda row: row["outcome"] == "baseline")
+        wait_for_run(incomplete, lambda row: row["outcome"] == "incomplete")
+        assert not runs(weekly)
+        assert not requests
+
+    assert client.patch(document, headers=owner, json={"review_notes": CURRENT_DECISION}).status_code == 200
+    with worker("watches"), worker("watches"):
+        task_id = wait_for_run(change, lambda row: row.get("task_id"))["task_id"]
+        assert not requests
+    assert client.get(f"{TASKS}/{task_id}", headers=peer).status_code == 404
+
+    due = datetime.now(timezone.utc) - timedelta(seconds=1)
+    set_due(weekly, due)
+    with worker("watches"), worker():
+        comparison = wait_for(client, owner, task_id, "completed")["result"]
+        assert {item["quote"] for item in comparison["citations"]} == {PREVIOUS_DECISION, CURRENT_DECISION}
+        weekly_task = wait_for_run(weekly, lambda row: row.get("task_id"))["task_id"]
+        digest = wait_for(client, owner, weekly_task, "completed")["result"]
+        assert digest["citations"][0]["quote"] == PASSAGE
+        assert wait_for_run(change, lambda row: row.get("outcome") == "report")["report"] == comparison["text"]
+        assert client.patch(document, headers=owner, json={"review_notes": CURRENT_DECISION}).status_code == 200
+        set_due(change, due)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            record = next(watch for watch in client.get(watches, headers=owner).json["watches"] if watch["id"] == change)
+            if datetime.fromisoformat(record["next_due_at"]) > due:
+                break
+            time.sleep(0.07)
+        else:
+            pytest.fail("The watch did not recheck the duplicate")
+        assert [row["task_id"] for row in runs(change) if row.get("task_id")] == [task_id]
+        assert client.post(f"{watches}/{change}/revoke", headers=owner).status_code == 204
+        assert client.get(f"{watches}/{change}/runs", headers=owner).status_code == 404
+        blocked = wait_for(client, owner, task_id, "blocked")
+        assert not blocked["result"]["citations"] and CURRENT_DECISION not in json.dumps(blocked)
+
+        held = create("Hold delivery for revocation", weekly_trigger)
+        set_due(held, due)
+        held_task = wait_for_run(held, lambda row: row.get("task_id"))["task_id"]
+        assert in_flight.wait(15), "The watch task did not reach inference"
+        try:
+            assert client.post(f"{watches}/{held}/revoke", headers=owner).status_code == 204
+        finally:
+            release.set()
+
+        quiet = create("Tell me if anything needs attention.", weekly_trigger)
+        set_due(quiet, due)
+        quiet_task = wait_for_run(quiet, lambda row: row.get("task_id"))["task_id"]
+        assert wait_for(client, owner, quiet_task, "completed")["outcome"] == "quiet"
+        assert wait_for_run(quiet, lambda row: row["outcome"] == "quiet")["report"] is None
+        blocked = wait_for(client, owner, held_task, "blocked")
+        assert not blocked["result"]["citations"] and PASSAGE not in json.dumps(blocked)
+
+        waiting = create("Ask which deadline applies to the weekly filing.", weekly_trigger)
+        set_due(waiting, due)
+        waiting_run = wait_for_run(waiting, lambda row: row["outcome"] == "question")
+        question_id = waiting_run["question"]["id"]
+        assert client.post(f"{watches}/{waiting}/revoke", headers=owner).status_code == 204
+        response = client.post(f"{TASKS}/{waiting_run['task_id']}/answer", headers=owner, json={
+            "question_id": question_id, "answer": ANSWER,
+        })
+        assert response.status_code == 409
+        assert wait_for(client, owner, waiting_run["task_id"], "blocked")["question"] is None

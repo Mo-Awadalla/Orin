@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from ..extensions import db
-from .evidence import Locator, Source, lock_owner, passage_ref, read_passages, search_passages
+from .evidence import Evidence, Locator, lock_owner
 from .models import AgentTask, State
 from .protocol import (
     MAX_MODEL_CALLS,
@@ -20,7 +20,7 @@ from .protocol import (
     render_tool,
 )
 from .provider import Provider, ProviderError
-from .tasks import Lease, claim, lock_claim, renew_lease, verified_sources
+from .tasks import Lease, TaskScope, block_task, claim, lock_claim, renew_lease, verified_evidence
 
 
 @dataclass(frozen=True)
@@ -29,36 +29,48 @@ class Admission:
     payload: bytes
 
 
-def _worker_sources(task: AgentTask) -> dict[int, Source] | None:
-    if not lock_owner(task.owner_id, task.tenant_id):
-        task.block()
+def _worker_evidence(scope: TaskScope) -> Evidence | None:
+    if not lock_owner(scope.task.owner_id, scope.task.tenant_id):
+        block_task(scope)
         return None
-    return verified_sources(task)
+    return verified_evidence(scope)
 
 
-def _issued(task: AgentTask, sources: dict[int, Source]) -> dict[str, Locator]:
+def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
     return {
-        passage_ref(task.id, sources, locator): locator
+        evidence.ref(task.id, locator): locator
         for turn in task.turns if turn["tool"] == "search_documents" for locator in turn["passages"]
     }
 
 
-def _messages(task: AgentTask, sources: dict[int, Source]) -> list[dict]:
-    issued = _issued(task, sources)
-    texts = read_passages(task.tenant_id, {
+def _messages(task: AgentTask, evidence: Evidence) -> list[dict]:
+    issued = _issued(task, evidence)
+    texts = evidence.read({
         turn["ref"]: issued[turn["ref"]] for turn in task.turns if turn["tool"] == "read_passage"
     })
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": task.goal}]
+    instructions = SYSTEM_PROMPT
+    if evidence.comparison is not None:
+        if "before" in evidence.comparison:
+            instructions += (
+                " This task follows a change observation. Search and read the before and after passages, "
+                "and cite both versions in any change report. Prefix a search with 'before:' or 'after:' to "
+                "search only that version, or use the prefix alone to browse."
+            )
+        else:
+            instructions += " This task follows a weekly observation. Search and read its after snapshot."
+    messages = [{"role": "system", "content": instructions}, {"role": "user", "content": task.goal}]
     for turn in task.turns:
         name = turn["tool"]
         if name == "search_documents":
             args = {"query": turn["query"]}
             output = {"results": [{
-                "ref": passage_ref(task.id, sources, locator), "name": sources[locator["document_id"]].name,
+                "ref": evidence.ref(task.id, locator), **evidence.describe(locator),
             } for locator in turn["passages"]]}
         elif name == "read_passage":
             ref = turn["ref"]
             args, output = {"ref": ref}, {"ref": ref, "text": texts[ref]}
+            if "version" in issued[ref]:
+                output.update(evidence.describe(issued[ref]))
         else:
             args, output = {"question": turn["text"]}, {"answer": turn["answer"]}
         messages.extend(render_tool(turn["step"], name, args, output))
@@ -67,15 +79,16 @@ def _messages(task: AgentTask, sources: dict[int, Source]) -> list[dict]:
 
 def _admit(lease: Lease, model: str) -> Admission | None:
     with db.session.begin():
-        task = lock_claim(lease)
-        if task is None or (sources := _worker_sources(task)) is None:
+        scope = lock_claim(lease)
+        if scope is None or (evidence := _worker_evidence(scope)) is None:
             return None
+        task = scope.task
         if task.model_calls >= MAX_MODEL_CALLS:
             task.release(State.FAILED, "budget_exhausted")
             return None
         payload = encode({
             "model": model,
-            "messages": _messages(task, sources),
+            "messages": _messages(task, evidence),
             "tools": TOOLS,
             "tool_choice": "required",
             "parallel_tool_calls": False,
@@ -105,22 +118,29 @@ def _reject(task: AgentTask, step: int, tool: str, reason: str = "invalid_tool_a
     _record(task, step, tool, "rejected")
 
 
-def _apply(task: AgentTask, step: int, sources: dict[int, Source], action: Action) -> None:
+def _apply(task: AgentTask, step: int, evidence: Evidence, action: Action) -> None:
     if isinstance(action, Finish):
         read = {turn["ref"] for turn in task.turns if turn["tool"] == "read_passage"}
-        if any(citation.ref not in read for citation in action.citations):
+        issued = _issued(task, evidence)
+        if any(citation.ref not in read or citation.ref not in issued for citation in action.citations):
             _reject(task, step, "finish")
             return
-        issued = _issued(task, sources)
-        texts = read_passages(task.tenant_id, {item.ref: issued[item.ref] for item in action.citations})
+        located = {item.ref: issued[item.ref] for item in action.citations}
+        if evidence.comparison is not None and "before" in evidence.comparison and {
+            locator.get("version") for locator in located.values()
+        } != {"before", "after"}:
+            _reject(task, step, "finish")
+            return
+        texts = evidence.read(located)
         if any(citation.quote not in texts.get(citation.ref, "") for citation in action.citations):
             _reject(task, step, "finish")
             return
         citations = []
         for citation in action.citations:
-            doc_id = issued[citation.ref]["document_id"]
+            locator = located[citation.ref]
             citations.append({
-                "ref": citation.ref, "quote": citation.quote, "document_id": doc_id, "name": sources[doc_id].name,
+                "ref": citation.ref, "quote": citation.quote, "document_id": locator["document_id"],
+                **evidence.describe(locator),
             })
         task.result = {"text": action.text, "citations": citations}
         task.release(State.COMPLETED, "finished")
@@ -140,10 +160,10 @@ def _apply(task: AgentTask, step: int, sources: dict[int, Source], action: Actio
     if step >= MAX_MODEL_CALLS:
         _reject(task, step, tool, "budget_exhausted")
     elif isinstance(action, SearchDocuments):
-        passages = search_passages(task.tenant_id, sources, action.query)
+        passages = evidence.search(action.query)
         _append_turn(task, step, tool, query=action.query, passages=passages)
     elif isinstance(action, ReadPassage):
-        if action.ref not in _issued(task, sources):
+        if action.ref not in _issued(task, evidence):
             _reject(task, step, tool)
         else:
             _append_turn(task, step, tool, ref=action.ref)
@@ -154,16 +174,19 @@ def _apply(task: AgentTask, step: int, sources: dict[int, Source], action: Actio
 
 def _publish(lease: Lease, step: int, action: Action | str) -> bool:
     with db.session.begin():
-        task = lock_claim(lease)
-        if task is None or task.model_calls != step or (task.steps and task.steps[-1]["step"] >= step):
+        scope = lock_claim(lease)
+        if scope is None:
             return False
-        sources = _worker_sources(task)
-        if sources is None:
+        task = scope.task
+        if task.model_calls != step or (task.steps and task.steps[-1]["step"] >= step):
+            return False
+        evidence = _worker_evidence(scope)
+        if evidence is None:
             return False
         if isinstance(action, str):
             _reject(task, step, "model", action)
         else:
-            _apply(task, step, sources, action)
+            _apply(task, step, evidence, action)
         return task.state == State.RUNNING
 
 

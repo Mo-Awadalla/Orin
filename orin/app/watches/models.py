@@ -1,6 +1,4 @@
-from datetime import datetime
 from enum import StrEnum
-from typing import TypedDict
 
 from ..extensions import db
 
@@ -8,16 +6,12 @@ from ..extensions import db
 class Outcome(StrEnum):
     BASELINE = "baseline"
     UNCHANGED = "unchanged"
+    OBSERVED = "observed"
     QUIET = "quiet"
     REPORT = "report"
     QUESTION = "question"
     INCOMPLETE = "incomplete"
     FAILED = "failed"
-
-
-class Citation(TypedDict):
-    document_id: int
-    quote: str
 
 
 class Watch(db.Model):
@@ -48,10 +42,10 @@ class WatchRun(db.Model):
     __tablename__ = "watch_runs"
     __table_args__ = (
         db.UniqueConstraint("watch_id", "scheduled_for", name="uq_watch_runs_scheduled"),
+        db.UniqueConstraint("task_id", name="uq_watch_runs_task_id"),
         db.CheckConstraint(
-            "(outcome IS NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL AND finished_at IS NULL) "
-            "OR (outcome IS NOT NULL AND lease_token IS NULL AND lease_expires_at IS NULL AND finished_at IS NOT NULL)",
-            name="ck_watch_runs_lease",
+            "(outcome = 'observed') = (task_id IS NOT NULL) AND (task_id IS NOT NULL OR comparison IS NULL)",
+            name="ck_watch_runs_task",
         ),
         db.CheckConstraint(
             "(outcome IS NOT NULL AND outcome IN ('report', 'question') AND report IS NOT NULL AND citations IS NOT NULL) "
@@ -63,21 +57,13 @@ class WatchRun(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     watch_id = db.Column(db.Integer, db.ForeignKey("watches.id", ondelete="CASCADE"), nullable=False)
     scheduled_for = db.Column(db.DateTime(timezone=True), nullable=False)
-    attempts = db.Column(db.Integer, nullable=False)
-    lease_token = db.Column(db.String(32))
-    lease_expires_at = db.Column(db.DateTime(timezone=True))
-    finished_at = db.Column(db.DateTime(timezone=True))
+    task_id = db.Column(db.String(32), db.ForeignKey("agent_tasks.id", name="fk_watch_runs_task_id", ondelete="CASCADE"))
+    comparison = db.Column(db.JSON(none_as_null=True))
+    finished_at = db.Column(db.DateTime(timezone=True), nullable=False)
     outcome = db.Column(db.Enum(
         Outcome, values_callable=lambda outcomes: [outcome.value for outcome in outcomes],
         native_enum=False, create_constraint=True, name="ck_watch_runs_outcome", length=10,
-    ))
+    ), nullable=False)
     report = db.Column(db.String(4000))
     citations = db.Column(db.JSON(none_as_null=True))
 
-    def finish(self, now: datetime, outcome: Outcome, report: str | None, citations: list[Citation] | None):
-        self.outcome = outcome
-        self.report = report
-        self.citations = citations
-        self.finished_at = now
-        self.lease_token = None
-        self.lease_expires_at = None

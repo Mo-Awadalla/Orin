@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
+from ..agent.evidence import lock_owner
+from ..agent.models import State
+from ..agent.tasks import TaskScope, block_task, lock_watch_tasks, task_view
 from ..auth import authenticate_request, current_user
 from ..extensions import db
-from .models import Watch, WatchRun
+from .models import Outcome, Watch, WatchRun
 from .schedule import next_due, parse_trigger
-from .sources import MAX_SOURCE_DOCUMENTS, owner_is_active, sources_are_authorized
+from .sources import MAX_SOURCE_DOCUMENTS, sources_are_authorized
 
 
 watches_bp = Blueprint("watches", __name__, url_prefix="/api/v1/watches")
@@ -66,7 +69,7 @@ def create_watch():
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     user = current_user()
-    if not owner_is_active(user.id, user.tenant_id):
+    if not lock_owner(user.id, user.tenant_id):
         return jsonify({"error": "Unauthorized"}), 401
     if not sources_are_authorized(user.tenant_id, ids):
         return jsonify({"error": "Source document not found"}), 404
@@ -85,7 +88,7 @@ def create_watch():
 @watches_bp.get("")
 def list_watches():
     user = current_user()
-    if not owner_is_active(user.id, user.tenant_id):
+    if not lock_owner(user.id, user.tenant_id):
         return jsonify({"error": "Unauthorized"}), 401
     watches = db.session.scalars(_owned_watches().order_by(Watch.id.desc())).all()
     return jsonify({"watches": [{
@@ -101,38 +104,69 @@ def list_watches():
     } for watch in watches]})
 
 
-@watches_bp.get("/<int:watch_id>/runs")
-def list_runs(watch_id):
-    watch = db.session.scalar(
-        _owned_watches().where(Watch.id == watch_id, Watch.revoked_at.is_(None)).with_for_update(read=True)
-    )
-    if (
-        watch is None or not owner_is_active(watch.owner_id, watch.tenant_id)
-        or not sources_are_authorized(watch.tenant_id, watch.source_document_ids)
-    ):
-        return _not_found()
-    runs = db.session.scalars(
-        select(WatchRun).where(WatchRun.watch_id == watch.id, WatchRun.outcome.is_not(None))
-        .order_by(WatchRun.scheduled_for.desc())
-    ).all()
-    return jsonify({"runs": [{
+def _run_view(run: WatchRun, view: dict | None) -> dict:
+    outcome, report, citations = run.outcome, run.report, run.citations or []
+    state = question = result = None
+    if view is not None:
+        state, question, result = view["state"], view["question"], view["result"]
+        if state == State.COMPLETED and view["outcome"] == "quiet":
+            outcome = Outcome.QUIET
+        elif state == State.COMPLETED and result is not None:
+            outcome, report, citations = Outcome.REPORT, result["text"], result["citations"]
+        elif state == State.WAITING:
+            outcome, report = Outcome.QUESTION, question["text"]
+        elif state == State.BLOCKED:
+            outcome = Outcome.INCOMPLETE
+        elif state == State.FAILED:
+            outcome = Outcome.FAILED
+    return {
         "id": run.id,
         "scheduled_for": run.scheduled_for.isoformat(),
         "finished_at": run.finished_at.isoformat(),
-        "outcome": run.outcome,
-        "report": run.report,
-        "citations": run.citations or [],
-    } for run in runs]})
+        "outcome": outcome,
+        "report": report,
+        "citations": citations,
+        "task_id": run.task_id,
+        "state": state,
+        "question": question,
+        "result": result,
+    }
+
+
+@watches_bp.get("/<int:watch_id>/runs")
+def list_runs(watch_id):
+    watch = db.session.scalar(
+        _owned_watches().where(Watch.id == watch_id, Watch.revoked_at.is_(None)).with_for_update()
+    )
+    if watch is None:
+        return _not_found()
+    tasks = lock_watch_tasks(watch.id)
+    if not lock_owner(watch.owner_id, watch.tenant_id) or not sources_are_authorized(watch.tenant_id, watch.source_document_ids):
+        return _not_found()
+    runs = db.session.scalars(
+        select(WatchRun).where(WatchRun.watch_id == watch.id)
+        .order_by(WatchRun.scheduled_for.desc())
+    ).all()
+    views = [
+        _run_view(run, task_view(TaskScope(tasks[run.task_id], run, watch)) if run.task_id else None)
+        for run in runs
+    ]
+    db.session.commit()
+    return jsonify({"runs": views})
 
 
 @watches_bp.post("/<int:watch_id>/revoke")
 def revoke_watch(watch_id):
     watch = db.session.scalar(_owned_watches().where(Watch.id == watch_id).with_for_update())
-    if watch is None or not owner_is_active(watch.owner_id, watch.tenant_id):
+    if watch is None:
+        return _not_found()
+    tasks = lock_watch_tasks(watch.id)
+    if not lock_owner(watch.owner_id, watch.tenant_id):
         return _not_found()
     if watch.revoked_at is None:
         watch.revoked_at = datetime.now(timezone.utc)
         watch.prior_snapshot = None
-        db.session.execute(delete(WatchRun).where(WatchRun.watch_id == watch.id, WatchRun.outcome.is_(None)))
+        for run in db.session.scalars(select(WatchRun).where(WatchRun.watch_id == watch.id, WatchRun.task_id.is_not(None))):
+            block_task(TaskScope(tasks[run.task_id], run, watch))
     db.session.commit()
     return "", 204

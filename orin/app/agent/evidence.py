@@ -1,14 +1,19 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from sqlalchemy import Integer, column, func, select, values
 
 from ..extensions import db
 from ..models import Document, DocumentStatus, ScanStatus, User
+
+if TYPE_CHECKING:
+    from ..watches.sources import Comparison, SnapshotDocument
 
 
 PASSAGE_SIZE = 1_200
@@ -16,11 +21,13 @@ PASSAGE_STRIDE = 800
 MAX_SEARCH_RESULTS = 6
 MAX_QUERY_TERMS = 8
 WORDS = re.compile(r"[^\W_]+")
+WatchVersion = Literal["before", "after"]
 
 
 class Locator(TypedDict):
     document_id: int
     start: int
+    version: NotRequired[WatchVersion]
 
 
 @dataclass(frozen=True)
@@ -56,11 +63,6 @@ def versions(sources: dict[int, Source]) -> dict[str, str]:
     return {str(doc_id): source.version for doc_id, source in sources.items()}
 
 
-def passage_ref(task_id: str, sources: dict[int, Source], locator: Locator) -> str:
-    doc_id = locator["document_id"]
-    return hashlib.sha256(f"{task_id}:{doc_id}:{sources[doc_id].version}:{locator['start']}".encode()).hexdigest()
-
-
 def _eligible(tenant_id: int):
     return (
         Document.tenant_id == tenant_id, Document.status == DocumentStatus.COMPLETED,
@@ -80,14 +82,23 @@ def _load_passages(tenant_id: int, locators: set[tuple[int, int]]) -> dict[tuple
     return {(doc_id, start): text for doc_id, start, text in rows if text}
 
 
-def read_passages(tenant_id: int, issued: dict[str, Locator]) -> dict[str, str]:
+def _read_passages(tenant_id: int, issued: dict[str, Locator]) -> dict[str, str]:
     locations = {ref: (locator["document_id"], locator["start"]) for ref, locator in issued.items()}
     passages = _load_passages(tenant_id, set(locations.values()))
     return {ref: passages[location] for ref, location in locations.items() if location in passages}
 
 
-def search_passages(tenant_id: int, sources: dict[int, Source], query: str) -> list[Locator]:
-    terms = tuple(dict.fromkeys(WORDS.findall(query.lower())))[:MAX_QUERY_TERMS]
+def _query_terms(query: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(WORDS.findall(query.lower())))[:MAX_QUERY_TERMS]
+
+
+def _relevance(text: str, terms: tuple[str, ...]) -> tuple[int, int]:
+    words = Counter(WORDS.findall(text.lower()))
+    return -sum(term in words for term in terms), -sum(words[term] for term in terms)
+
+
+def _search_passages(tenant_id: int, sources: dict[int, Source], query: str) -> list[Locator]:
+    terms = _query_terms(query)
     eligible_ids = [doc_id for doc_id, source in sources.items() if source.eligible]
     if not terms or not eligible_ids:
         return []
@@ -106,10 +117,94 @@ def search_passages(tenant_id: int, sources: dict[int, Source], query: str) -> l
 
     def rank(item):
         (doc_id, start), text = item
-        words = Counter(WORDS.findall(text.lower()))
-        return -sum(term in words for term in terms), -sum(words[term] for term in terms), doc_id, start
+        return *_relevance(text, terms), doc_id, start
 
     return [
         {"document_id": doc_id, "start": start}
         for (doc_id, start), _ in sorted(passages.items(), key=rank)[:MAX_SEARCH_RESULTS]
     ]
+
+
+def _snapshot_text(doc: SnapshotDocument) -> str:
+    return "\n\n".join((
+        "\n".join(
+            f"{key.replace('_', ' ')}: {value}"
+            for key, value in doc.items()
+            if key not in {"document_id", "extracted_text", "review_notes"} and value
+        ),
+        f"Review notes:\n{doc['review_notes'] or ''}",
+        f"Extracted text:\n{doc['extracted_text']}",
+    ))
+
+
+def _search_snapshot(comparison: Comparison, query: str) -> list[Locator]:
+    prefix, separator, rest = query.partition(":")
+    version = prefix.strip().lower()
+    sides: tuple[WatchVersion, ...] = ("before", "after") if "before" in comparison else ("after",)
+    browse = separator and version in {"before", "after"}
+    if browse:
+        sides = tuple(side for side in sides if side == version)
+        query = rest
+    terms = _query_terms(query)
+    if not terms and not browse:
+        return []
+
+    pairs: dict[tuple[int, int], list[Locator]] = {}
+    scores: dict[tuple[int, int], tuple[int, int]] = {}
+    for side in sides:
+        for doc in comparison[side]:
+            doc_id = doc["document_id"]
+            text = _snapshot_text(doc)
+            for offset in range(0, len(text), PASSAGE_STRIDE):
+                key = (doc_id, offset + 1)
+                pairs.setdefault(key, []).append({"document_id": doc_id, "start": offset + 1, "version": side})
+                score = _relevance(text[offset:offset + PASSAGE_SIZE], terms) if terms else (0, 0)
+                if (not terms or score[0] < 0) and (key not in scores or score < scores[key]):
+                    scores[key] = score
+
+    # Rank an aligned pair by its best side, so a new term does not bury the prior passage.
+    results: list[Locator] = []
+    for key in sorted(scores, key=lambda key: (*scores[key], *key)):
+        pair = pairs[key]
+        if len(results) + len(pair) <= MAX_SEARCH_RESULTS:
+            results.extend(pair)
+        if len(results) == MAX_SEARCH_RESULTS:
+            break
+    return results
+
+
+@dataclass(frozen=True)
+class Evidence:
+    tenant_id: int
+    sources: dict[int, Source]
+    comparison: Comparison | None = None
+
+    def ref(self, task_id: str, locator: Locator) -> str:
+        doc_id = locator["document_id"]
+        version = locator.get("version") or self.sources[doc_id].version
+        return hashlib.sha256(f"{task_id}:{doc_id}:{version}:{locator['start']}".encode()).hexdigest()
+
+    def _observed_document(self, locator: Locator) -> SnapshotDocument:
+        assert self.comparison is not None
+        return next(doc for doc in self.comparison[locator["version"]] if doc["document_id"] == locator["document_id"])
+
+    def describe(self, locator: Locator) -> dict:
+        if "version" in locator:
+            return {"name": self._observed_document(locator)["original_name"], "version": locator["version"]}
+        return {"name": self.sources[locator["document_id"]].name}
+
+    def search(self, query: str) -> list[Locator]:
+        if self.comparison is not None:
+            return _search_snapshot(self.comparison, query)
+        return _search_passages(self.tenant_id, self.sources, query)
+
+    def read(self, issued: dict[str, Locator]) -> dict[str, str]:
+        if self.comparison is None:
+            return _read_passages(self.tenant_id, issued)
+        passages = {}
+        for ref, locator in issued.items():
+            start = locator["start"] - 1
+            text = _snapshot_text(self._observed_document(locator))[start:start + PASSAGE_SIZE]
+            if text:
+                passages[ref] = text
+        return passages
