@@ -12,6 +12,11 @@ class State(StrEnum):
     FAILED = "failed"
 
 
+class BlockReason(StrEnum):
+    ACCESS_CHANGED = "source_access_changed"
+    SUPERSEDED = "source_superseded"
+
+
 class AgentTask(db.Model):
     __tablename__ = "agent_tasks"
     __table_args__ = (
@@ -49,8 +54,8 @@ class AgentTask(db.Model):
         self.lease_token = None
         self.lease_expires_at = None
 
-    def block(self) -> None:
-        self.release(State.BLOCKED, "source_access_changed")
+    def block(self, reason: BlockReason = BlockReason.ACCESS_CHANGED) -> None:
+        self.release(State.BLOCKED, reason)
         self.turns = []
         self.result = None
 
@@ -63,7 +68,12 @@ class AgentTask(db.Model):
     def view(self) -> dict:
         result = self.result
         if self.state == State.BLOCKED:
-            result = {"text": "The task was blocked because its source access changed.", "citations": []}
+            text = (
+                "The task was blocked because a newer version of its sources is available."
+                if self.outcome == BlockReason.SUPERSEDED
+                else "The task was blocked because its source access changed."
+            )
+            result = {"text": text, "citations": []}
         return {
             "id": self.id,
             "state": self.state,

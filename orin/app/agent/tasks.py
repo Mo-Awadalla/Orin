@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from sqlalchemy import and_, func, or_, select
 
 from ..extensions import db
 from .evidence import Evidence, lock_sources, versions
-from .models import AgentTask, State
+from .models import AgentTask, BlockReason, State
 from .provider import REQUEST_SECONDS
 
 if TYPE_CHECKING:
@@ -74,14 +74,14 @@ def lock_watch_tasks(watch_id: int) -> dict[str, AgentTask]:
     return {task.id: task for task in tasks}
 
 
-def block_task(scope: TaskScope) -> None:
-    scope.task.block()
+def block_task(scope: TaskScope, reason: BlockReason = BlockReason.ACCESS_CHANGED) -> None:
+    scope.task.block(reason)
     if scope.run is not None:
         scope.run.comparison = None
 
 
-def verified_evidence(scope: TaskScope) -> Evidence | None:
-    """Verify pinned evidence after acquiring the active owner's row lock."""
+def _check_evidence(scope: TaskScope) -> Evidence | Literal[BlockReason.SUPERSEDED] | None:
+    """Check access and freshness with the active owner's row locked."""
     task, run, watch = scope.task, scope.run, scope.watch
     if task.state == State.BLOCKED:
         return None
@@ -98,18 +98,30 @@ def verified_evidence(scope: TaskScope) -> Evidence | None:
         and ("before" not in comparison
              or [doc["document_id"] for doc in comparison["before"]] == watch.source_document_ids)
     ):
-        from ..watches.sources import read_sources, snapshot_versions
+        from ..watches.sources import read_sources, snapshot_versions, sources_are_authorized
 
-        current = read_sources(task.tenant_id, watch.source_document_ids)
-        if current is not None and current == comparison["after"] and snapshot_versions(current) == task.source_versions:
-            return Evidence(task.tenant_id, {}, comparison)
+        ids = watch.source_document_ids
+        if snapshot_versions(comparison["after"]) == task.source_versions and sources_are_authorized(task.tenant_id, ids):
+            if read_sources(task.tenant_id, ids) == comparison["after"]:
+                return Evidence(task.tenant_id, {}, comparison)
+            if task.state in (State.QUEUED, State.RUNNING):
+                block_task(scope, BlockReason.SUPERSEDED)
+            return BlockReason.SUPERSEDED
     block_task(scope)
     return None
 
 
+def verified_evidence(scope: TaskScope) -> Evidence | None:
+    checked = _check_evidence(scope)
+    return checked if isinstance(checked, Evidence) else None
+
+
 def task_view(scope: TaskScope) -> dict:
-    verified_evidence(scope)
-    return scope.task.view()
+    checked = _check_evidence(scope)
+    view = scope.task.view()
+    if scope.run is not None:
+        view["superseded"] = checked is BlockReason.SUPERSEDED or scope.task.outcome == BlockReason.SUPERSEDED
+    return view
 
 
 def renew_lease(task: AgentTask) -> None:

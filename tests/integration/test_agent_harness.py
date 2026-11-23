@@ -30,6 +30,7 @@ WATCH_CHANGE = "Tell me when the filing decision changes."
 WATCH_DIGEST = "Give me a Friday digest of unresolved items."
 PREVIOUS_DECISION = "The filing decision is to wait for review."
 CURRENT_DECISION = "The filing decision is to proceed on Friday."
+NEXT_DECISION = "The filing decision is to wait for Monday."
 
 
 @pytest.fixture
@@ -101,13 +102,16 @@ def provider(monkeypatch):
             elif goal == "Tell me if anything needs attention.":
                 tool, args = "quiet", {}
             elif goal == WATCH_CHANGE:
-                passages = {row["ref"]: row["text"] for row in results if "text" in row}
-                quotes = (PREVIOUS_DECISION, CURRENT_DECISION)
-                refs = [next((ref for ref, text in passages.items() if quote in text), None) for quote in quotes]
-                if all(refs):
-                    tool, args = "finish", {"text": f"{PREVIOUS_DECISION} {CURRENT_DECISION}", "citations": [
-                        {"ref": ref, "quote": quote} for ref, quote in zip(refs, quotes, strict=True)
-                    ]}
+                passages = {row["ref"]: row for row in results if "text" in row}
+                cited = {}
+                for ref, row in passages.items():
+                    quote = next((note for note in (PREVIOUS_DECISION, CURRENT_DECISION, NEXT_DECISION)
+                                  if note in row["text"]), None)
+                    if quote:
+                        cited[row["version"]] = {"ref": ref, "quote": quote}
+                if "before" in cited and "after" in cited:
+                    citations = [cited["before"], cited["after"]]
+                    tool, args = "finish", {"text": " ".join(item["quote"] for item in citations), "citations": citations}
                 elif not results:
                     tool, args = "search_documents", {"query": "filing decision"}
                 else:
@@ -121,7 +125,7 @@ def provider(monkeypatch):
                 tool, args = "ask_user", {"question": QUESTION}
             else:
                 passage = next(row for row in results if PASSAGE in row.get("text", ""))
-                if goal == "Hold delivery for revocation":
+                if goal.startswith("Hold delivery"):
                     in_flight.set()
                     if not release.wait(15):
                         self.send_error(504)
@@ -321,6 +325,27 @@ def test_standing_watches_use_the_same_agent_after_restart(agent_app, provider):
         else:
             pytest.fail("The watch did not recheck the duplicate")
         assert [row["task_id"] for row in runs(change) if row.get("task_id")] == [task_id]
+
+        waiting = create("Ask which deadline applies to the weekly filing.", weekly_trigger)
+        set_due(waiting, due)
+        waiting_run = wait_for_run(waiting, lambda row: row["outcome"] == "question")
+        assert client.patch(document, headers=owner, json={"review_notes": NEXT_DECISION}).status_code == 200
+        earlier = next(row for row in runs(change) if row["task_id"] == task_id)
+        assert earlier["result"] == comparison
+        assert earlier["superseded"] is True
+        set_due(change, datetime.now(timezone.utc))
+        latest = wait_for_run(change, lambda row: row["task_id"] not in (None, task_id) and row["outcome"] == "report")
+        assert {item["quote"] for item in latest["citations"]} == {CURRENT_DECISION, NEXT_DECISION}
+        assert latest["superseded"] is False
+        assert wait_for(client, owner, task_id, "completed")["result"] == comparison
+
+        question = waiting_run["question"]
+        superseded = wait_for_run(waiting, lambda row: row.get("superseded") is True)
+        assert superseded["question"] == question
+        assert client.post(f"{TASKS}/{waiting_run['task_id']}/answer", headers=owner, json={
+            "question_id": question["id"], "answer": ANSWER,
+        }).status_code == 409
+        assert wait_for(client, owner, waiting_run["task_id"], "waiting")["question"] == question
         assert client.post(f"{watches}/{change}/revoke", headers=owner).status_code == 204
         assert client.get(f"{watches}/{change}/runs", headers=owner).status_code == 404
         blocked = wait_for(client, owner, task_id, "blocked")
@@ -343,10 +368,24 @@ def test_standing_watches_use_the_same_agent_after_restart(agent_app, provider):
         blocked = wait_for(client, owner, held_task, "blocked")
         assert not blocked["result"]["citations"] and PASSAGE not in json.dumps(blocked)
 
-        waiting = create("Ask which deadline applies to the weekly filing.", weekly_trigger)
-        set_due(waiting, due)
-        waiting_run = wait_for_run(waiting, lambda row: row["outcome"] == "question")
-        question_id = waiting_run["question"]["id"]
+        in_flight.clear()
+        release.clear()
+        stale = create("Hold delivery for an ordinary edit", weekly_trigger)
+        set_due(stale, due)
+        stale_task = wait_for_run(stale, lambda row: row.get("task_id"))["task_id"]
+        assert in_flight.wait(15), "The watch task did not reach inference"
+        try:
+            assert client.patch(document, headers=owner, json={"review_notes": PREVIOUS_DECISION}).status_code == 200
+        finally:
+            release.set()
+        set_due(quiet, datetime.now(timezone.utc))
+        wait_for_run(quiet, lambda row: row["task_id"] not in (None, quiet_task) and row["outcome"] == "quiet")
+        blocked = wait_for(client, owner, stale_task, "blocked")
+        assert blocked["outcome"] == "source_superseded"
+        assert blocked["superseded"] is True
+        assert not blocked["result"]["citations"]
+
+        question_id = question["id"]
         assert client.post(f"{watches}/{waiting}/revoke", headers=owner).status_code == 204
         response = client.post(f"{TASKS}/{waiting_run['task_id']}/answer", headers=owner, json={
             "question_id": question_id, "answer": ANSWER,

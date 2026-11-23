@@ -125,10 +125,16 @@ exist on a daylight-saving transition and runs once if the time repeats.
 
 Read private results at `GET /api/v1/watches/<id>/runs`. A run with a `task_id`
 links to the normal agent task. Read its trace or answer its pending question
-through the agent endpoints below. An incomplete check does not mean nothing
-changed. The watch accepts up to 16 processed, scan-clean documents and 32 KiB
-of combined source data per check. A change task can cite the authorized
-observations before and after the change.
+through the agent endpoints below. If the documents change, earlier reports and
+questions remain readable with `superseded: true` while you retain access to
+the sources. Superseded questions cannot resume. A queued or running task on
+an older snapshot stops without publishing a result.
+
+An incomplete check does not mean nothing changed. The watch accepts up to 16
+processed, scan-clean documents and 32 KiB of combined source data per check.
+A change task can cite the authorized observations before and after the change.
+Watch and agent tasks follow tenant-level document access rules, not
+matter-level permissions.
 
 Stop the watch with `POST /api/v1/watches/<id>/revoke`. Revocation blocks
 linked tasks and withholds previous results. It cannot recall text already
@@ -168,6 +174,7 @@ matches per call. If the task runs out of budget, it stops instead of asking
 the model to guess.
 
 The worker checks permissions before each model request and again before
-publishing a response. If selected evidence changes or is revoked, the task
-can stop rather than replay stale context. Dependent questions and results
-are withheld. Revocation cannot recall data already admitted to a request.
+publishing a response. Changed evidence prevents a task from replaying stale
+context or publishing a new result. Loss of access withholds dependent
+questions and results. Revocation cannot recall data already admitted to a
+request.

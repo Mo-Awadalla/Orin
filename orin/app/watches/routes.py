@@ -128,6 +128,7 @@ def _run_view(run: WatchRun, view: dict | None) -> dict:
         "citations": citations,
         "task_id": run.task_id,
         "state": state,
+        "superseded": view["superseded"] if view is not None else False,
         "question": question,
         "result": result,
     }
