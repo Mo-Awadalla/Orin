@@ -124,7 +124,8 @@ def revoke_source(task_id: str, document_id: int):
     scope = _owned_task(task_id)
     if scope is None or str(document_id) not in scope.task.source_versions:
         return _error("Task source not found", 404)
-    scope.task.source_versions = {**scope.task.source_versions, str(document_id): None}
+    if scope.run is None:
+        scope.task.source_versions = {**scope.task.source_versions, str(document_id): None}
     block_task(scope)
     db.session.commit()
     return "", 204

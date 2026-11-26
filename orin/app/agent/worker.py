@@ -50,6 +50,12 @@ def _messages(task: AgentTask, evidence: Evidence) -> list[dict]:
     })
     instructions = SYSTEM_PROMPT
     if evidence.comparison is not None:
+        instructions += (
+            " Return only material the standing instruction asks to receive. Do not name or describe "
+            "excluded items, even to explain an omission, unless the user asks for that explanation. "
+            "Quote source values or document text, not generated field labels. "
+            "Before using quiet, read relevant passages from each snapshot."
+        )
         if "before" in evidence.comparison:
             instructions += (
                 " This task follows a change observation. Search and read the before and after passages, "
@@ -131,8 +137,9 @@ def _apply(task: AgentTask, step: int, evidence: Evidence, action: Action) -> No
         } != {"before", "after"}:
             _reject(task, step, "finish")
             return
-        texts = evidence.read(located)
-        if any(citation.quote not in texts.get(citation.ref, "") for citation in action.citations):
+        segments = evidence.citable_segments(located)
+        if any(not any(citation.quote in text for text in segments.get(citation.ref, ()))
+               for citation in action.citations):
             _reject(task, step, "finish")
             return
         citations = []
@@ -147,6 +154,12 @@ def _apply(task: AgentTask, step: int, evidence: Evidence, action: Action) -> No
         _record(task, step, "finish", "completed")
         return
     if isinstance(action, Quiet):
+        if evidence.comparison is not None:
+            issued = _issued(task, evidence)
+            seen = {issued[turn["ref"]]["version"] for turn in task.turns if turn["tool"] == "read_passage"}
+            if seen != evidence.comparison.keys():
+                _reject(task, step, "quiet")
+                return
         task.release(State.COMPLETED, "quiet")
         _record(task, step, "quiet", "completed")
         return
@@ -187,6 +200,13 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
             _reject(task, step, "model", action)
         else:
             _apply(task, step, evidence, action)
+        if (
+            task.state == State.COMPLETED and scope.watch is not None and scope.run is not None
+            and scope.watch.pending_run_id == scope.run.id
+        ):
+            assert evidence.comparison is not None
+            scope.watch.prior_snapshot = evidence.comparison["after"]
+            scope.watch.pending_run_id = None
         return task.state == State.RUNNING
 
 

@@ -118,6 +118,13 @@ Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
 
 An `on_change` watch records a baseline before reporting changes. It compares
 the latest saved document state and can miss intermediate edits between checks.
+If a source becomes temporarily unreadable, the watch keeps the last evaluated
+baseline while access still holds. A newer observation can replace a pending
+comparison without advancing the baseline. Unchanged checks update watch status
+without adding a history entry.
+A failed change task stays visible. The watch does not retry the same evidence
+automatically or advance its baseline after a failure.
+
 To run on the clock even when no source changes, provide a weekly trigger such
 as `{"kind":"weekly","weekday":4,"time":"09:00","timezone":"America/New_York"}`.
 Monday is `0`. Friday is `4`. A weekly watch skips a local time that does not

@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 from typing import NotRequired, TypedDict, cast
@@ -22,6 +23,11 @@ class SnapshotDocument(TypedDict):
 
 
 Snapshot = list[SnapshotDocument]
+
+
+@dataclass(frozen=True)
+class AuthorizedSources:
+    snapshot: Snapshot | None
 
 
 class Comparison(TypedDict):
@@ -89,3 +95,9 @@ def read_sources(tenant_id: int, document_ids: list[int]) -> Snapshot | None:
     if len(serialized.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
         return None
     return snapshot
+
+
+def lock_authorized_sources(tenant_id: int, document_ids: list[int]) -> AuthorizedSources | None:
+    if not sources_are_authorized(tenant_id, document_ids):
+        return None
+    return AuthorizedSources(read_sources(tenant_id, document_ids))

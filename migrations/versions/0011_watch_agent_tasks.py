@@ -40,15 +40,22 @@ def upgrade():
 
     op.add_column("watch_runs", sa.Column("task_id", sa.String(32)))
     op.add_column("watch_runs", sa.Column("comparison", sa.JSON(none_as_null=True)))
+    op.add_column("watch_runs", sa.Column("superseded", sa.Boolean(), nullable=False, server_default=sa.false()))
     op.create_foreign_key("fk_watch_runs_task_id", "watch_runs", "agent_tasks", ["task_id"], ["id"], ondelete="CASCADE")
     op.create_unique_constraint("uq_watch_runs_task_id", "watch_runs", ["task_id"])
     op.create_check_constraint(
         "ck_watch_runs_task", "watch_runs",
         "(outcome = 'observed') = (task_id IS NOT NULL) AND (task_id IS NOT NULL OR comparison IS NULL)",
     )
+    op.add_column("watches", sa.Column("pending_run_id", sa.Integer()))
+    op.create_foreign_key(
+        "fk_watches_pending_run", "watches", "watch_runs", ["pending_run_id"], ["id"], ondelete="SET NULL",
+    )
 
 
 def downgrade():
+    op.drop_constraint("fk_watches_pending_run", "watches", type_="foreignkey")
+    op.drop_column("watches", "pending_run_id")
     # Do not let the old agent treat an unlinked watch task as a direct request.
     op.execute("""
         UPDATE agent_tasks SET state = 'blocked', outcome = 'source_access_changed',
@@ -60,6 +67,7 @@ def downgrade():
     op.drop_constraint("ck_watch_runs_task", "watch_runs", type_="check")
     op.drop_constraint("uq_watch_runs_task_id", "watch_runs", type_="unique")
     op.drop_constraint("fk_watch_runs_task_id", "watch_runs", type_="foreignkey")
+    op.drop_column("watch_runs", "superseded")
     op.drop_column("watch_runs", "comparison")
     op.drop_column("watch_runs", "task_id")
     _replace_outcome_checks(_LEGACY_OUTCOMES)

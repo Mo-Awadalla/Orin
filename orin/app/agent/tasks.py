@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, cast, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 
 from ..extensions import db
 from .evidence import Evidence, lock_sources, versions
@@ -14,6 +15,7 @@ from .provider import REQUEST_SECONDS
 
 if TYPE_CHECKING:
     from ..watches.models import Watch, WatchRun
+    from ..watches.sources import AuthorizedSources
 
 
 LEASE_SECONDS = REQUEST_SECONDS + 20
@@ -74,21 +76,33 @@ def lock_watch_tasks(watch_id: int) -> dict[str, AgentTask]:
     return {task.id: task for task in tasks}
 
 
+def supersede_watch_runs(watch_id: int, current_versions: dict[str, str]) -> None:
+    from ..watches.models import WatchRun
+
+    different_target = select(AgentTask.id).where(
+        AgentTask.id == WatchRun.task_id,
+        cast(AgentTask.source_versions, JSONB) != literal(current_versions, type_=JSONB),
+    ).correlate(WatchRun)
+    db.session.execute(update(WatchRun).where(
+        WatchRun.watch_id == watch_id, WatchRun.superseded.is_(False), different_target.exists(),
+    ).values(superseded=True))
+
+
 def block_task(scope: TaskScope, reason: BlockReason = BlockReason.ACCESS_CHANGED) -> None:
     scope.task.block(reason)
     if scope.run is not None:
         scope.run.comparison = None
 
 
-def _check_evidence(scope: TaskScope) -> Evidence | Literal[BlockReason.SUPERSEDED] | None:
+def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) -> Evidence | None:
     """Check access and freshness with the active owner's row locked."""
     task, run, watch = scope.task, scope.run, scope.watch
     if task.state == State.BLOCKED:
         return None
     if run is None:
-        sources = lock_sources(task.tenant_id, [int(doc_id) for doc_id in task.source_versions])
-        if versions(sources) == task.source_versions:
-            return Evidence(task.tenant_id, sources)
+        direct_sources = lock_sources(task.tenant_id, [int(doc_id) for doc_id in task.source_versions])
+        if versions(direct_sources) == task.source_versions:
+            return Evidence(task.tenant_id, direct_sources)
     elif (
         watch is not None and run.watch_id == watch.id and run.task_id == task.id and watch.revoked_at is None
         and watch.owner_id == task.owner_id and watch.tenant_id == task.tenant_id
@@ -98,29 +112,36 @@ def _check_evidence(scope: TaskScope) -> Evidence | Literal[BlockReason.SUPERSED
         and ("before" not in comparison
              or [doc["document_id"] for doc in comparison["before"]] == watch.source_document_ids)
     ):
-        from ..watches.sources import read_sources, snapshot_versions, sources_are_authorized
+        from ..watches.sources import lock_authorized_sources, snapshot_versions
 
-        ids = watch.source_document_ids
-        if snapshot_versions(comparison["after"]) == task.source_versions and sources_are_authorized(task.tenant_id, ids):
-            if read_sources(task.tenant_id, ids) == comparison["after"]:
-                return Evidence(task.tenant_id, {}, comparison)
-            if task.state in (State.QUEUED, State.RUNNING):
-                block_task(scope, BlockReason.SUPERSEDED)
-            return BlockReason.SUPERSEDED
+        if snapshot_versions(comparison["after"]) == task.source_versions:
+            sources = sources or lock_authorized_sources(task.tenant_id, watch.source_document_ids)
+            if sources is not None:
+                current_occurrence = (
+                    "before" not in comparison or task.state == State.COMPLETED or watch.pending_run_id == run.id
+                )
+                if current_occurrence and not run.superseded and sources.snapshot == comparison["after"]:
+                    return Evidence(task.tenant_id, {}, comparison)
+                if not run.superseded and sources.snapshot is not None and sources.snapshot != comparison["after"]:
+                    supersede_watch_runs(watch.id, snapshot_versions(sources.snapshot))
+                if run.superseded or sources.snapshot is not None:
+                    run.superseded = True
+                    if task.state in (State.QUEUED, State.RUNNING):
+                        block_task(scope, BlockReason.SUPERSEDED)
+                return None
     block_task(scope)
     return None
 
 
 def verified_evidence(scope: TaskScope) -> Evidence | None:
-    checked = _check_evidence(scope)
-    return checked if isinstance(checked, Evidence) else None
+    return _check_evidence(scope)
 
 
-def task_view(scope: TaskScope) -> dict:
-    checked = _check_evidence(scope)
+def task_view(scope: TaskScope, sources: AuthorizedSources | None = None) -> dict:
+    _check_evidence(scope, sources)
     view = scope.task.view()
     if scope.run is not None:
-        view["superseded"] = checked is BlockReason.SUPERSEDED or scope.task.outcome == BlockReason.SUPERSEDED
+        view["superseded"] = scope.run.superseded and scope.task.outcome != BlockReason.ACCESS_CHANGED
     return view
 
 

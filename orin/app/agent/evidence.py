@@ -125,16 +125,22 @@ def _search_passages(tenant_id: int, sources: dict[int, Source], query: str) -> 
     ]
 
 
+def _snapshot_segments(doc: SnapshotDocument):
+    fields = [
+        (f"{key.replace('_', ' ')}: ", value)
+        for key, value in doc.items()
+        if key not in {"document_id", "extracted_text", "review_notes"} and value
+    ]
+    for index, (label, value) in enumerate(fields, 1):
+        yield label, value, "\n" if index < len(fields) else "\n\n"
+    if not fields:
+        yield "", "", "\n\n"
+    yield "Review notes:\n", doc["review_notes"] or "", "\n\n"
+    yield "Extracted text:\n", doc["extracted_text"], ""
+
+
 def _snapshot_text(doc: SnapshotDocument) -> str:
-    return "\n\n".join((
-        "\n".join(
-            f"{key.replace('_', ' ')}: {value}"
-            for key, value in doc.items()
-            if key not in {"document_id", "extracted_text", "review_notes"} and value
-        ),
-        f"Review notes:\n{doc['review_notes'] or ''}",
-        f"Extracted text:\n{doc['extracted_text']}",
-    ))
+    return "".join(label + value + separator for label, value, separator in _snapshot_segments(doc))
 
 
 def _search_snapshot(comparison: Comparison, query: str) -> list[Locator]:
@@ -207,4 +213,24 @@ class Evidence:
             text = _snapshot_text(self._observed_document(locator))[start:start + PASSAGE_SIZE]
             if text:
                 passages[ref] = text
+        return passages
+
+    def citable_segments(self, issued: dict[str, Locator]) -> dict[str, tuple[str, ...]]:
+        if self.comparison is None:
+            return {ref: (text,) for ref, text in self.read(issued).items()}
+        passages = {}
+        for ref, locator in issued.items():
+            start = locator["start"] - 1
+            end = start + PASSAGE_SIZE
+            offset = 0
+            segments = []
+            for label, value, separator in _snapshot_segments(self._observed_document(locator)):
+                value_start = offset + len(label)
+                value_end = value_start + len(value)
+                if value_start < end and start < value_end:
+                    segments.append(value[max(0, start - value_start):end - value_start])
+                offset = value_end + len(separator)
+                if offset >= end:
+                    break
+            passages[ref] = tuple(segments)
         return passages

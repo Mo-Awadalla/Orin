@@ -99,7 +99,7 @@ def provider(monkeypatch):
             results = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
             if goal == "Try a forged reference":
                 tool, args = "read_passage", {"ref": "a" * 64}
-            elif goal == "Tell me if anything needs attention.":
+            elif goal == "Try quiet without evidence":
                 tool, args = "quiet", {}
             elif goal == WATCH_CHANGE:
                 passages = {row["ref"]: row for row in results if "text" in row}
@@ -123,6 +123,14 @@ def provider(monkeypatch):
                 tool, args = "read_passage", {"ref": results[-1]["results"][0]["ref"]}
             elif goal.startswith("Ask ") and results[-1].get("answer") != ANSWER:
                 tool, args = "ask_user", {"question": QUESTION}
+            elif goal == "Tell me if anything needs attention.":
+                tool, args = "quiet", {}
+            elif goal == "Cite a generated display label":
+                passage = results[-1]
+                tool, args = "finish", {
+                    "text": "This cites a generated label, not document evidence.",
+                    "citations": [{"ref": passage["ref"], "quote": "Extracted text:"}],
+                }
             else:
                 passage = next(row for row in results if PASSAGE in row.get("text", ""))
                 if goal.startswith("Hold delivery"):
@@ -392,3 +400,153 @@ def test_standing_watches_use_the_same_agent_after_restart(agent_app, provider):
         })
         assert response.status_code == 409
         assert wait_for(client, owner, waiting_run["task_id"], "blocked")["question"] is None
+
+
+@pytest.fixture
+def standing_watch(agent_app):
+    from orin.app.watches.models import Watch
+
+    client, owner, _, doc, _ = agent_app
+    document = f"/api/v1/documents/{doc}"
+    watches = "/api/v1/watches"
+
+    def edit_document(**fields):
+        response = client.patch(document, headers=owner, json=fields)
+        assert response.status_code == 200, response.json
+
+    def create(goal=WATCH_CHANGE, trigger=None):
+        response = client.post(watches, headers=owner, json={
+            "instruction": goal, "source_document_ids": [doc], "confirmed": True,
+            "trigger": trigger or {"kind": "on_change"},
+        })
+        assert response.status_code == 201, response.json
+        watch_id = response.json["id"]
+
+        def observe():
+            due_at = datetime.now(timezone.utc) - timedelta(milliseconds=10)
+            with client.application.app_context(), db.session.begin():
+                db.session.execute(update(Watch).where(Watch.id == watch_id).values(next_due_at=due_at))
+            until = time.monotonic() + 8
+            while time.monotonic() < until:
+                response = client.get(watches, headers=owner)
+                record = next(row for row in response.json["watches"] if row["id"] == watch_id)
+                if datetime.fromisoformat(record["next_due_at"]) > due_at:
+                    history = client.get(f"{watches}/{watch_id}/runs", headers=owner).json["runs"]
+                    return record, history
+                time.sleep(0.07)
+            pytest.fail(f"Watch {watch_id} did not observe the due slot")
+
+        return observe
+
+    return client, owner, doc, edit_document, create
+
+
+@pytest.mark.parametrize("interruption", ["later_metadata_edit", "temporary_unreadability"])
+def test_watch_keeps_last_unreported_decision(standing_watch, provider, interruption):
+    client, owner, doc, edit_document, create = standing_watch
+    edit_document(review_notes=PREVIOUS_DECISION)
+    observe = create()
+    with worker("watches"):
+        assert observe()[0]["last_outcome"] in {"baseline", "unchanged"}
+        if interruption == "later_metadata_edit":
+            edit_document(review_notes=CURRENT_DECISION)
+            assert any(row["task_id"] for row in observe()[1])
+            edit_document(vendor="Synthetic metadata update")
+        else:
+            with client.application.app_context(), db.session.begin():
+                db.session.execute(update(Document).where(Document.id == doc).values(extracted_text="x" * 32_769))
+            assert observe()[0]["last_outcome"] == "incomplete"
+            edit_document(review_notes=CURRENT_DECISION)
+            with client.application.app_context(), db.session.begin():
+                db.session.execute(update(Document).where(Document.id == doc).values(extracted_text=PASSAGE))
+        _, history = observe()
+    task_id = next((row["task_id"] for row in history if row["task_id"]), None)
+    assert task_id is not None, "The watch lost an observed decision during incomplete coverage"
+
+    with worker():
+        result = wait_for(client, owner, task_id, "completed")["result"]
+    assert {item["version"]: item["quote"] for item in result["citations"]} == {
+        "before": PREVIOUS_DECISION, "after": CURRENT_DECISION,
+    }
+
+
+def test_observed_superseded_question_never_resumes_after_content_is_restored(standing_watch, provider):
+    client, owner, _, edit_document, create = standing_watch
+    edit_document(review_notes=PREVIOUS_DECISION)
+    observe = create("Ask which deadline applies to the weekly filing.",
+                     {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with worker("watches"), worker():
+        first_id = observe()[1][0]["task_id"]
+        first_question = wait_for(client, owner, first_id, "waiting")["question"]
+        task_id = observe()[1][0]["task_id"]
+        question = wait_for(client, owner, task_id, "waiting")["question"]
+        assert first_id != task_id
+    path = f"{TASKS}/{task_id}"
+    answer = {"question_id": question["id"], "answer": ANSWER}
+    edit_document(review_notes=CURRENT_DECISION)
+    assert client.get(path, headers=owner).json["superseded"] is True
+    assert client.post(path + "/answer", headers=owner, json=answer).status_code == 409
+
+    edit_document(review_notes=PREVIOUS_DECISION)
+    restored = client.get(path, headers=owner).json
+    assert restored["superseded"] is True and restored["question"] == question
+    assert client.post(path + "/answer", headers=owner, json=answer).status_code == 409
+    first_path = f"{TASKS}/{first_id}"
+    sibling = client.get(first_path, headers=owner).json
+    assert sibling["superseded"] is True and sibling["question"] == first_question
+    first_answer = {"question_id": first_question["id"], "answer": ANSWER}
+    assert client.post(first_path + "/answer", headers=owner, json=first_answer).status_code == 409
+
+
+def test_watch_rejects_citation_to_generated_passage_label(standing_watch, provider):
+    client, owner, _, _, create = standing_watch
+    observe = create("Cite a generated display label",
+                     {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with worker("watches"), worker():
+        task_id = observe()[1][0]["task_id"]
+        result = wait_for(client, owner, task_id, "failed")
+    assert result["outcome"] == "invalid_tool_action" and result["result"] is None
+
+
+def test_unchanged_watch_check_does_not_add_history(standing_watch):
+    _, _, _, _, create = standing_watch
+    observe = create()
+    with worker("watches"):
+        observe()
+        record, history = observe()
+    assert record["last_outcome"] == "unchanged"
+    assert [item["outcome"] for item in history] == ["baseline"]
+
+
+def test_failed_watch_is_not_reported_as_unchanged(standing_watch, provider):
+    client, owner, _, edit_document, create = standing_watch
+    edit_document(review_notes=PREVIOUS_DECISION)
+    observe = create("Try quiet without evidence")
+    with worker("watches"), worker():
+        observe()
+        edit_document(review_notes=CURRENT_DECISION)
+        task_id = observe()[1][0]["task_id"]
+        result = wait_for(client, owner, task_id, "failed")
+        assert result["outcome"] == "invalid_tool_action"
+        record, history = observe()
+        assert record["last_outcome"] == "failed"
+        assert [row["task_id"] for row in history if row["task_id"]] == [task_id]
+
+
+def test_task_source_revocation_does_not_requeue_an_unchanged_watch(standing_watch):
+    client, owner, doc, edit_document, create = standing_watch
+    edit_document(review_notes=PREVIOUS_DECISION)
+    observe = create()
+    with worker("watches"):
+        observe()
+        edit_document(review_notes=CURRENT_DECISION)
+        task_id = observe()[1][0]["task_id"]
+        response = client.post(f"{TASKS}/{task_id}/sources/{doc}/revoke", headers=owner)
+        assert response.status_code == 204
+        record, history = observe()
+        assert record["last_outcome"] == "unchanged"
+        assert [row["task_id"] for row in history if row["task_id"]] == [task_id]
+        assert client.get(f"{TASKS}/{task_id}", headers=owner).json["state"] == "blocked"
+        edit_document(review_notes=NEXT_DECISION)
+        replacement = observe()[1][0]["task_id"]
+        assert replacement is not None and replacement != task_id

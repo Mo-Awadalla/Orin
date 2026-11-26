@@ -10,7 +10,7 @@ from ..auth import authenticate_request, current_user
 from ..extensions import db
 from .models import Outcome, Watch, WatchRun
 from .schedule import next_due, parse_trigger
-from .sources import MAX_SOURCE_DOCUMENTS, sources_are_authorized
+from .sources import MAX_SOURCE_DOCUMENTS, lock_authorized_sources, sources_are_authorized
 
 
 watches_bp = Blueprint("watches", __name__, url_prefix="/api/v1/watches")
@@ -142,14 +142,17 @@ def list_runs(watch_id):
     if watch is None:
         return _not_found()
     tasks = lock_watch_tasks(watch.id)
-    if not lock_owner(watch.owner_id, watch.tenant_id) or not sources_are_authorized(watch.tenant_id, watch.source_document_ids):
+    if not lock_owner(watch.owner_id, watch.tenant_id):
+        return _not_found()
+    sources = lock_authorized_sources(watch.tenant_id, watch.source_document_ids)
+    if sources is None:
         return _not_found()
     runs = db.session.scalars(
         select(WatchRun).where(WatchRun.watch_id == watch.id)
         .order_by(WatchRun.scheduled_for.desc())
     ).all()
     views = [
-        _run_view(run, task_view(TaskScope(tasks[run.task_id], run, watch)) if run.task_id else None)
+        _run_view(run, task_view(TaskScope(tasks[run.task_id], run, watch), sources) if run.task_id else None)
         for run in runs
     ]
     db.session.commit()
@@ -167,6 +170,7 @@ def revoke_watch(watch_id):
     if watch.revoked_at is None:
         watch.revoked_at = datetime.now(timezone.utc)
         watch.prior_snapshot = None
+        watch.pending_run_id = None
         for run in db.session.scalars(select(WatchRun).where(WatchRun.watch_id == watch.id, WatchRun.task_id.is_not(None))):
             block_task(TaskScope(tasks[run.task_id], run, watch))
     db.session.commit()
