@@ -200,7 +200,6 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
         ):
             assert evidence.comparison is not None
             scope.watch.prior_snapshot = evidence.comparison["after"]
-            scope.watch.prior_source_revisions = scope.run.source_revisions
             scope.watch.pending_run_id = None
         return task.state == State.RUNNING
 

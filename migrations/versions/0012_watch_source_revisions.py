@@ -17,8 +17,10 @@ _WATCH_FIELDS = (
 
 def upgrade():
     op.add_column("documents", sa.Column("watch_revision", sa.BigInteger(), nullable=False, server_default="0"))
+    op.add_column("documents", sa.Column("watch_access_revision", sa.BigInteger(), nullable=False, server_default="0"))
     op.add_column("watch_runs", sa.Column("source_revisions", sa.JSON(none_as_null=True)))
-    op.add_column("watches", sa.Column("prior_source_revisions", sa.JSON(none_as_null=True)))
+    op.add_column("watches", sa.Column("source_access_revisions", sa.JSON(none_as_null=True)))
+    op.add_column("watches", sa.Column("weekly_retry_slot", sa.DateTime(timezone=True)))
     inspector = sa.inspect(op.get_bind())
     watch_columns = {column["name"] for column in inspector.get_columns("watches")}
     if "pending_run_id" not in watch_columns:
@@ -36,6 +38,9 @@ def upgrade():
         CREATE FUNCTION increment_watch_revision() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             NEW.watch_revision := OLD.watch_revision + 1;
+            IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
+                NEW.watch_access_revision := NEW.watch_revision;
+            END IF;
             RETURN NEW;
         END;
         $$
@@ -73,12 +78,10 @@ def upgrade():
         WHERE watches.id = baselines.watch_id AND watches.prior_snapshot IS NOT NULL
     """)
     op.execute("""
-        UPDATE watches w SET prior_source_revisions = (
-            SELECT json_object_agg(ids.document_id, d.watch_revision)
+        UPDATE watches w SET source_access_revisions = (
+            SELECT json_object_agg(ids.document_id, 0)
             FROM json_array_elements_text(w.source_document_ids) AS ids(document_id)
-            JOIN documents d ON d.id = ids.document_id::integer AND d.tenant_id = w.tenant_id
         )
-        WHERE w.prior_snapshot IS NOT NULL
     """)
     op.execute("""
         UPDATE watch_runs wr SET source_revisions = (
@@ -94,7 +97,6 @@ def upgrade():
         UPDATE watch_runs SET superseded = true
         WHERE task_id IS NOT NULL OR (task_id IS NULL AND outcome IN ('report', 'question'))
     """)
-    op.execute("UPDATE watches SET pending_run_id = NULL")
     op.execute("""
         WITH completed AS (
             SELECT DISTINCT ON (wr.watch_id) wr.watch_id, wr.scheduled_for
@@ -102,22 +104,38 @@ def upgrade():
             JOIN agent_tasks task ON task.id = wr.task_id
             WHERE task.state = 'completed' AND task.outcome IN ('finished', 'quiet')
             ORDER BY wr.watch_id, wr.scheduled_for DESC
-        ), failed AS (
+        ), terminal AS (
             SELECT DISTINCT ON (wr.watch_id) wr.watch_id, wr.id
             FROM watch_runs wr
             JOIN agent_tasks task ON task.id = wr.task_id
             LEFT JOIN completed ON completed.watch_id = wr.watch_id
-            WHERE task.state = 'failed'
-              AND CAST(wr.comparison AS jsonb) ? 'before'
+            JOIN watches w ON w.id = wr.watch_id
+            WHERE ((task.state = 'failed' AND CAST(wr.comparison AS jsonb) ? 'before')
+                  OR (task.state = 'blocked' AND task.outcome = 'source_access_changed'
+                      AND w.pending_run_id = wr.id))
               AND (completed.scheduled_for IS NULL OR wr.scheduled_for > completed.scheduled_for)
             ORDER BY wr.watch_id, wr.scheduled_for DESC
         )
-        UPDATE watches w SET pending_run_id = failed.id
-        FROM failed WHERE w.id = failed.watch_id AND w.trigger->>'kind' = 'on_change'
+        UPDATE watches w SET pending_run_id = (
+            SELECT terminal.id FROM terminal WHERE terminal.watch_id = w.id
+        )
+        WHERE w.trigger->>'kind' = 'on_change'
     """)
 
 
 def downgrade():
+    op.execute("""
+        UPDATE watch_runs wr SET outcome = 'incomplete', report = NULL, citations = NULL
+        FROM watches w
+        WHERE wr.watch_id = w.id AND wr.task_id IS NULL AND wr.outcome IN ('report', 'question')
+          AND EXISTS (
+              SELECT 1
+              FROM json_array_elements_text(w.source_document_ids) AS ids(document_id)
+              LEFT JOIN documents d ON d.id = ids.document_id::integer AND d.tenant_id = w.tenant_id
+              WHERE d.id IS NULL
+                 OR CAST(w.source_access_revisions->>ids.document_id AS bigint) IS DISTINCT FROM d.watch_access_revision
+          )
+    """)
     op.execute("""
         UPDATE watch_runs SET superseded = true WHERE task_id IS NOT NULL
     """)
@@ -129,9 +147,11 @@ def downgrade():
             WHERE task_id IS NOT NULL
         ) AND state IN ('queued', 'running', 'waiting')
     """)
-    op.execute("UPDATE watches SET pending_run_id = NULL, prior_snapshot = NULL, prior_source_revisions = NULL")
-    op.drop_column("watches", "prior_source_revisions")
+    op.execute("UPDATE watches SET pending_run_id = NULL, prior_snapshot = NULL")
+    op.drop_column("watches", "weekly_retry_slot")
+    op.drop_column("watches", "source_access_revisions")
     op.drop_column("watch_runs", "source_revisions")
     op.execute("DROP TRIGGER documents_watch_revision ON documents")
     op.execute("DROP FUNCTION increment_watch_revision()")
+    op.drop_column("documents", "watch_access_revision")
     op.drop_column("documents", "watch_revision")

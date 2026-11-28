@@ -75,11 +75,17 @@ Recommended components:
 
 ## 5. Rollback
 
-- Keep the previous image tag available.
-- Take database and storage backups before migrations.
-- Roll back the app and worker image together.
-- Downgrading `0011_watch_agent_tasks` deletes every linked watch run, task result, and question created after that migration. Restore a backup from before the migration to recover that history. Any post-backup history is lost.
-- Downgrading `0012_watch_source_revisions` marks linked history superseded, blocks pending tasks, and resets watch baselines. The next check records a new baseline. Changes before that check are not reported.
+1. Keep the previous image tag and back up the database and storage.
+2. For a rollback from shared-agent watches, stop the new API and all workers.
+3. From the new image, run `flask --app run.py db downgrade 0010_agent_tasks`
+   with access to the production database. This deletes linked watch runs and
+   clears their task results and questions. The old watch worker starts a new
+   baseline and does not report changes that occurred before that check.
+4. Restore the old `ORIN_WATCH_*` settings, then start the previous app and
+   worker images together.
+
+Restoring a pre-upgrade backup instead discards every write since the backup.
+Neither option preserves reports or questions created by the newer watch worker.
 
 ## 6. Run proactive watches
 
@@ -93,8 +99,9 @@ evidence to the model. Configure `ORIN_AGENT_*` as described below and approve
 the endpoint for document text and review notes.
 
 Before upgrading, stop all old API instances, watch workers, and agent workers.
-Move the old `ORIN_WATCH_*` values to `ORIN_AGENT_*` if the endpoint supports
-native function calls. Start the upgraded application and let it apply migrations.
+Set `ORIN_AGENT_BASE_URL` explicitly and copy the old model and key only if the
+endpoint supports native function calls. Otherwise, configure a compatible
+endpoint before starting watch workers. Start the upgraded app and apply migrations.
 Start the upgraded workers only after every API instance is on the new release:
 
 ```bash
@@ -134,7 +141,8 @@ automatically or advance its baseline after a failure.
 To run on the clock even when no source changes, provide a weekly trigger such
 as `{"kind":"weekly","weekday":4,"time":"09:00","timezone":"America/New_York"}`.
 Monday is `0`. Friday is `4`. A weekly watch skips a local time that does not
-exist on a daylight-saving transition and runs once if the time repeats.
+exist on a daylight-saving transition and runs once if the time repeats. If its
+sources are unavailable, it checks the same slot once more after one minute.
 
 Read private results at `GET /api/v1/watches/<id>/runs`. A run with a `task_id`
 links to the normal agent task. Read its trace or answer its pending question
@@ -142,13 +150,11 @@ through the agent endpoints below. If the documents change, earlier reports and
 questions remain readable with `superseded: true` while you retain access to
 the sources. Superseded questions cannot resume. A queued or running task on
 an older snapshot stops without publishing a result.
-The `0012_watch_source_revisions` migration marks unlinked legacy reports and
-questions as superseded because they have no recorded source revision. It also
-supersedes linked history from earlier PR #11 builds. The migration uses the
-last successful result as the baseline, or the before snapshot of a later
-unresolved change. It preserves a failed run pointer to prevent retrying the
-same evidence. The next observation compares current sources with the baseline
-and queues a task only if they differ.
+The `0012_watch_source_revisions` migration marks older reports and questions
+superseded because they have no recorded source revision. It recovers the
+baseline from the last successful result or the before snapshot of a later
+unresolved change. The scheduler does not replay failed or explicitly revoked
+occurrences with the same evidence.
 
 An incomplete check does not mean nothing changed. The watch accepts up to 16
 processed, scan-clean documents and 32 KiB of combined source data per check.
@@ -160,7 +166,8 @@ Stop the watch with `POST /api/v1/watches/<id>/revoke`. Revocation blocks
 linked tasks and withholds previous results. It cannot recall text already
 admitted to a model request.
 When a check finds that the owner or a selected source lost access, Orin clears
-linked reports and questions. Restoring access does not restore that content.
+linked reports and questions. A document's tenant transfer changes its access
+revision, so restoring it to the original tenant does not bring back old content.
 
 ## 7. Run the headless agent
 

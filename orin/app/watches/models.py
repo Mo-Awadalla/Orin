@@ -34,7 +34,8 @@ class Watch(db.Model):
     pending_run_id = db.Column(db.Integer, db.ForeignKey(
         "watch_runs.id", name="fk_watches_pending_run", ondelete="SET NULL", use_alter=True,
     ))
-    prior_source_revisions = db.Column(db.JSON(none_as_null=True))
+    source_access_revisions = db.Column(db.JSON(none_as_null=True))
+    weekly_retry_slot = db.Column(db.DateTime(timezone=True))
     last_checked_at = db.Column(db.DateTime(timezone=True))
     last_outcome = db.Column(db.Enum(
         Outcome, values_callable=lambda outcomes: [outcome.value for outcome in outcomes],

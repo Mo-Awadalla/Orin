@@ -118,6 +118,7 @@ class Document(db.Model):
     metadata_json = db.Column(db.JSON)
     extracted_text = db.Column(db.Text)
     watch_revision = db.Column(db.BigInteger, nullable=False, server_default="0")
+    watch_access_revision = db.Column(db.BigInteger, nullable=False, server_default="0")
 
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

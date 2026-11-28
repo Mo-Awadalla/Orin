@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from ..agent.evidence import lock_owner
 from ..agent.models import State
-from ..agent.tasks import TaskScope, lock_watch_tasks, scrub_watch, task_view
+from ..agent.tasks import TaskScope, lock_watch_tasks, reconcile_watch_access, scrub_watch, task_view
 from ..auth import authenticate_request, current_user
 from ..extensions import db
 from .models import Outcome, Watch, WatchRun
@@ -148,8 +148,7 @@ def list_runs(watch_id):
         return _not_found()
     tasks = lock_watch_tasks(watch.id)
     sources = lock_authorized_sources(watch.tenant_id, watch.source_document_ids)
-    if sources is None:
-        scrub_watch(watch, tasks)
+    if not reconcile_watch_access(watch, sources, tasks):
         db.session.commit()
         return _not_found()
     runs = db.session.scalars(
@@ -180,7 +179,6 @@ def revoke_watch(watch_id):
     tasks = lock_watch_tasks(watch.id)
     if watch.revoked_at is None:
         watch.revoked_at = datetime.now(timezone.utc)
-        watch.prior_source_revisions = None
         scrub_watch(watch, tasks)
     db.session.commit()
     return "", 204

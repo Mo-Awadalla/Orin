@@ -554,6 +554,29 @@ def test_task_source_revocation_does_not_requeue_an_unchanged_watch(standing_wat
         assert replacement is not None and replacement != task_id
 
 
+def test_weekly_watch_recovers_the_same_slot_after_blank_ocr(standing_watch, provider):
+    client, owner, doc, _, create = standing_watch
+    observe = create("Report the filing deadline.", {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == doc).values(extracted_text="\n\t\r"))
+    with worker("watches"):
+        record, history = observe()
+    checked = datetime.fromisoformat(record["last_checked_at"])
+    retry_at = datetime.fromisoformat(record["next_due_at"])
+    assert record["last_outcome"] == "incomplete"
+    assert retry_at == checked + timedelta(minutes=1)
+    assert not any(run["task_id"] for run in history)
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == doc).values(extracted_text=PASSAGE))
+
+    with worker("watches"), worker():
+        _, history = observe()
+        run, = history
+        report = wait_for(client, owner, run["task_id"], "completed")
+    assert datetime.fromisoformat(run["scheduled_for"]) < checked
+    assert report["result"]["citations"][0]["quote"] == PASSAGE
+
+
 def test_question_stays_stale_when_another_watch_observes_an_edit(standing_watch, provider):
     client, owner, _, edit_document, create = standing_watch
     edit_document(review_notes=PREVIOUS_DECISION)
@@ -640,6 +663,7 @@ def test_scheduler_scrubs_all_tasks_after_source_access_is_lost_and_restored(
     client, owner, doc, _, create = standing_watch
     goal = "Ask which deadline applies to the weekly filing." if result_kind == "question" else "Report changes."
     observe = create(goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    observe_sibling = create(goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
     with worker("watches"), worker():
         record, history = observe()
         task_ids = [history[0]["task_id"]]
@@ -648,6 +672,9 @@ def test_scheduler_scrubs_all_tasks_after_source_access_is_lost_and_restored(
         _, history = observe()
         task_ids.append(history[0]["task_id"])
         wait_for(client, owner, task_ids[1], state)
+        sibling, sibling_history = observe_sibling()
+        sibling_task = sibling_history[0]["task_id"]
+        wait_for(client, owner, sibling_task, state)
 
     with client.application.app_context():
         owner_row = db.session.scalar(select(User).where(User.email == "owner@example.test"))
@@ -682,6 +709,13 @@ def test_scheduler_scrubs_all_tasks_after_source_access_is_lost_and_restored(
         assert blocked["result"]["citations"] == []
         run = next(row for row in history if row["task_id"] == task)
         assert run["report"] is None and run["question"] is None and run["citations"] == []
+    blocked = client.get(f"{TASKS}/{sibling_task}", headers=owner).json
+    assert blocked["outcome"] == "source_access_changed" and blocked["question"] is None
+    assert blocked["result"]["citations"] == []
+    response = client.get(f"/api/v1/watches/{sibling['id']}/runs", headers=owner)
+    assert response.status_code == 200
+    run = next(row for row in response.json["runs"] if row["task_id"] == sibling_task)
+    assert run["report"] is None and run["question"] is None and run["citations"] == []
 
 
 def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
@@ -732,7 +766,8 @@ def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
     request.join(timeout=5)
     assert not request.is_alive() and responses == [401]
 
-def test_revision_migration_invalidates_old_freshness_and_preserves_failed_dedup(agent_app):
+@pytest.mark.parametrize("early_schema", [False, True])
+def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_dedup(agent_app, early_schema):
     from flask_migrate import downgrade, upgrade
     from sqlalchemy import select, text
 
@@ -757,9 +792,10 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_failed_dedup
         db.session.rollback()
 
         downgrade(revision="0011_watch_agent_tasks")
-        db.session.execute(text("ALTER TABLE watches DROP CONSTRAINT IF EXISTS fk_watches_pending_run"))
-        db.session.execute(text("ALTER TABLE watches DROP COLUMN IF EXISTS pending_run_id"))
-        db.session.execute(text("ALTER TABLE watch_runs DROP COLUMN IF EXISTS superseded"))
+        if early_schema:
+            db.session.execute(text("ALTER TABLE watches DROP CONSTRAINT IF EXISTS fk_watches_pending_run"))
+            db.session.execute(text("ALTER TABLE watches DROP COLUMN IF EXISTS pending_run_id"))
+            db.session.execute(text("ALTER TABLE watch_runs DROP COLUMN IF EXISTS superseded"))
 
         def insert_watch(goal, prior):
             return db.session.execute(text("""
@@ -834,6 +870,16 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_failed_dedup
             outcome="provider_error",
         )
         failed_run_id = insert_run(failed_watch, failed_id, after_c, current, 2)
+        if not early_schema:
+            revoked_watch = insert_watch("Do not replay revoked evidence after upgrade", after_c)
+            revoked_id = "4" * 32
+            insert_task(revoked_id, "blocked", "Revoked fictional change", current_versions,
+                        outcome="source_access_changed")
+            revoked_run_id = insert_run(revoked_watch, revoked_id, after_c, current, 2)
+            db.session.execute(text("UPDATE watch_runs SET comparison = NULL WHERE id = :id"),
+                               {"id": revoked_run_id})
+            db.session.execute(text("UPDATE watches SET pending_run_id = :run WHERE id = :watch"),
+                               {"run": revoked_run_id, "watch": revoked_watch})
         db.session.commit()
 
         upgrade(revision="0012_watch_source_revisions")
@@ -867,6 +913,28 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_failed_dedup
         db.session.expire_all()
         assert db.session.scalar(text("SELECT count(*) FROM agent_tasks")) == before_tasks
         assert db.session.get(Watch, failed_watch).last_outcome == "failed"
+        if not early_schema:
+            db.session.execute(update(Watch).where(Watch.id == revoked_watch).values(
+                next_due_at=db.session.scalar(text("select now() - interval '1 second'")),
+            ))
+            db.session.commit()
+            assert _work_once()
+            assert db.session.scalar(text("SELECT count(*) FROM agent_tasks")) == before_tasks
+            assert db.session.get(Watch, revoked_watch).last_outcome == "unchanged"
+
+        db.session.rollback()
+        downgrade(revision="0010_agent_tasks")
+        for task_id in (waiting_id, later_id):
+            state, turns, result = db.session.execute(text(
+                "SELECT state, turns, result FROM agent_tasks WHERE id = :task",
+            ), {"task": task_id}).one()
+            assert (state, turns, result) == ("blocked", [], None)
+        assert db.session.scalar(text(
+            "SELECT count(*) FROM watch_runs WHERE watch_id IN (:waiting, :completed)",
+        ), {"waiting": waiting_watch, "completed": sequence_watch}) == 0
+        assert db.session.scalar(text(
+            "SELECT prior_snapshot FROM watches WHERE id = :watch",
+        ), {"watch": sequence_watch}) is None
 
 
 def test_auto_created_postgres_installs_watch_revision_trigger(monkeypatch):

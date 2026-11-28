@@ -8,8 +8,8 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from ..agent.evidence import lock_owner_state
-from ..agent.models import AgentTask, BlockReason, State
-from ..agent.tasks import enqueue_task, scrub_owner_access, scrub_watch
+from ..agent.models import AgentTask, State
+from ..agent.tasks import enqueue_task, reconcile_watch_access, scrub_owner_access
 from ..extensions import db
 from .models import Outcome, Watch, WatchRun
 from .schedule import next_due
@@ -33,16 +33,16 @@ def _queue_observation(
 
 def _observe_watch(watch: Watch) -> bool:
     sources = lock_authorized_sources(watch.tenant_id, watch.source_document_ids)
-    if sources is None:
-        scrub_watch(watch)
+    reconcile_watch_access(watch, sources)
     snapshot = sources.snapshot if sources is not None else None
     change = watch.trigger["kind"] == "on_change"
     prior = watch.prior_snapshot
     if prior is not None and [doc["document_id"] for doc in prior] != watch.source_document_ids:
         prior = watch.prior_snapshot = None
-        watch.prior_source_revisions = None
     observed_at = db.session.scalar(select(func.clock_timestamp()))
-    run = WatchRun(watch_id=watch.id, scheduled_for=watch.next_due_at, finished_at=observed_at)
+    retry_slot = watch.weekly_retry_slot
+    scheduled_for = retry_slot if retry_slot is not None else watch.next_due_at
+    run = WatchRun(watch_id=watch.id, scheduled_for=scheduled_for, finished_at=observed_at)
 
     pending = db.session.get(WatchRun, watch.pending_run_id) if watch.pending_run_id is not None else None
     if snapshot is None:
@@ -53,16 +53,12 @@ def _observe_watch(watch: Watch) -> bool:
             watch.pending_run_id = None
         outcome = Outcome.BASELINE if prior is None else Outcome.UNCHANGED
         watch.prior_snapshot = snapshot
-        watch.prior_source_revisions = sources.revisions
     else:
         versions = snapshot_versions(snapshot)
         pending_task = db.session.get(AgentTask, pending.task_id) if pending is not None else None
         if (
             pending_task is not None and pending.source_revisions == sources.revisions
-            and (
-                pending_task.source_versions == versions
-                or pending_task.outcome == BlockReason.ACCESS_CHANGED
-            )
+            and pending_task.source_versions == versions
         ):
             outcome = Outcome.FAILED if pending_task.state == State.FAILED else Outcome.UNCHANGED
         else:
@@ -75,15 +71,19 @@ def _observe_watch(watch: Watch) -> bool:
                 watch.pending_run_id = run.id
             outcome = Outcome.OBSERVED
 
-    if outcome == Outcome.BASELINE or (outcome == Outcome.INCOMPLETE and (
-        not change or watch.last_outcome != Outcome.INCOMPLETE
-    )):
+    retry_weekly = not change and snapshot is None and retry_slot is None
+    if outcome == Outcome.BASELINE or (
+        outcome == Outcome.INCOMPLETE and not retry_weekly
+        and (not change or watch.last_outcome != Outcome.INCOMPLETE)
+    ):
         run.outcome = outcome
         db.session.add(run)
+    watch.weekly_retry_slot = scheduled_for if retry_weekly else None
     watch.last_checked_at = observed_at
     watch.last_outcome = outcome
     watch.next_due_at = (
-        observed_at + FAILURE_DELAY if change and snapshot is None else next_due(watch.trigger, observed_at)
+        observed_at + FAILURE_DELAY if snapshot is None and (change or retry_weekly)
+        else next_due(watch.trigger, observed_at)
     )
     return True
 

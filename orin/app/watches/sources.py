@@ -28,6 +28,7 @@ Snapshot = list[SnapshotDocument]
 class AuthorizedSources:
     snapshot: Snapshot | None
     revisions: dict[str, int]
+    access_revisions: dict[str, int]
 
 
 class Comparison(TypedDict):
@@ -60,7 +61,7 @@ def sources_are_authorized(tenant_id: int, document_ids: list[int]) -> bool:
 
 
 def snapshot_versions(snapshot: Snapshot) -> dict[str, str]:
-    # A linked task that loses its run cannot fall back to direct evidence.
+    # The "watch:" prefix prevents an orphaned watch task from using direct evidence.
     return {
         str(doc["document_id"]): "watch:" + hashlib.sha256(
             json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"),
@@ -86,28 +87,30 @@ def lock_authorized_sources(tenant_id: int, document_ids: list[int]) -> Authoriz
         + func.coalesce(byte_length(Document.review_notes), 0)
     )
     rows = db.session.execute(_selected(
-        tenant_id, document_ids, Document.watch_revision, Document.status, Document.scan_status, content_bytes,
-        func.trim(Document.extracted_text) != "",
+        tenant_id, document_ids, Document.watch_revision, Document.watch_access_revision,
+        Document.status, Document.scan_status, content_bytes,
     )).all()
     if [row[0] for row in rows] != document_ids:
         return None
     revisions = {str(document_id): revision for document_id, revision, *_ in rows}
+    access_revisions = {str(document_id): access_revision for document_id, _, access_revision, *_ in rows}
     if any(
-        status != DocumentStatus.COMPLETED or scan_status != ScanStatus.CLEAN
-        or size is None or not has_text
-        for _, _, status, scan_status, size, has_text in rows
-    ) or sum(size for _, _, _, _, size, _ in rows) > MAX_SNAPSHOT_BYTES:
-        return AuthorizedSources(None, revisions)
+        status != DocumentStatus.COMPLETED or scan_status != ScanStatus.CLEAN or size is None or size == 0
+        for _, _, _, status, scan_status, size in rows
+    ) or sum(row[5] for row in rows) > MAX_SNAPSHOT_BYTES:
+        return AuthorizedSources(None, revisions, access_revisions)
 
     rows = db.session.execute(_selected(tenant_id, document_ids, *_SOURCE_FIELDS)).all()
     snapshot: Snapshot = []
     for document_id, *values in rows:
         doc = {column.key: _source_value(value) for column, value in zip(_SOURCE_FIELDS, values, strict=True)}
+        if not doc["extracted_text"].strip():
+            return AuthorizedSources(None, revisions, access_revisions)
         snapshot.append(cast(SnapshotDocument, {"document_id": document_id, **doc}))
     serialized = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
     if len(serialized.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
-        return AuthorizedSources(None, revisions)
-    return AuthorizedSources(snapshot, revisions)
+        return AuthorizedSources(None, revisions, access_revisions)
+    return AuthorizedSources(snapshot, revisions, access_revisions)
 
 
 def install_watch_revision_trigger(engine) -> None:
@@ -117,7 +120,7 @@ def install_watch_revision_trigger(engine) -> None:
     if not inspector.has_table("documents"):
         return
     columns = {column["name"] for column in inspector.get_columns("documents")}
-    if "watch_revision" not in columns:
+    if not {"watch_revision", "watch_access_revision"} <= columns:
         return
 
     watched_columns = ", ".join(column.name for column in _WATCH_REVISION_FIELDS)
@@ -128,6 +131,9 @@ def install_watch_revision_trigger(engine) -> None:
             CREATE OR REPLACE FUNCTION increment_watch_revision() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 NEW.watch_revision := OLD.watch_revision + 1;
+                IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id THEN
+                    NEW.watch_access_revision := NEW.watch_revision;
+                END IF;
                 RETURN NEW;
             END;
             $$

@@ -88,15 +88,13 @@ def scrub_watch(watch: Watch, tasks: dict[str, AgentTask] | None = None) -> None
         or_(WatchRun.comparison.is_not(None), WatchRun.report.is_not(None), WatchRun.citations.is_not(None)),
     ).limit(1))
     if (
-        watch.prior_snapshot is None and watch.prior_source_revisions is None
-        and watch.pending_run_id is None and has_history is None
+        watch.prior_snapshot is None and watch.pending_run_id is None and has_history is None
     ):
         return
     if tasks is None:
         tasks = lock_watch_tasks(watch.id)
 
     watch.prior_snapshot = None
-    watch.prior_source_revisions = None
     watch.pending_run_id = None
     runs = db.session.scalars(select(WatchRun).where(WatchRun.watch_id == watch.id)).all()
     for run in runs:
@@ -107,6 +105,17 @@ def scrub_watch(watch: Watch, tasks: dict[str, AgentTask] | None = None) -> None
         elif run.outcome in (Outcome.REPORT, Outcome.QUESTION):
             run.outcome, run.report, run.citations = Outcome.INCOMPLETE, None, None
 
+
+def reconcile_watch_access(
+    watch: Watch, sources: AuthorizedSources | None, tasks: dict[str, AgentTask] | None = None,
+) -> bool:
+    if sources is None:
+        scrub_watch(watch, tasks)
+        return False
+    if watch.source_access_revisions != sources.access_revisions:
+        scrub_watch(watch, tasks)
+        watch.source_access_revisions = sources.access_revisions
+    return True
 
 
 def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
@@ -121,6 +130,7 @@ def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
     now = datetime.now(timezone.utc)
     for watch in watches:
         scrub_watch(watch)
+        watch.weekly_retry_slot = None
         watch.last_checked_at = now
         watch.last_outcome = Outcome.INCOMPLETE
         watch.next_due_at = now + timedelta(minutes=1) if watch.trigger["kind"] == "on_change" else next_due(
@@ -144,10 +154,8 @@ def block_task(scope: TaskScope, reason: BlockReason = BlockReason.ACCESS_CHANGE
         scope.run.comparison = None
 
 
-
-
 def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) -> Evidence | None:
-    """Check access and freshness with the active owner's row locked."""
+    """Require the caller to hold the active owner's row lock."""
     task, run, watch = scope.task, scope.run, scope.watch
     if task.state == State.BLOCKED:
         return None
@@ -167,8 +175,7 @@ def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) 
         from ..watches.sources import lock_authorized_sources, snapshot_versions
 
         sources = sources or lock_authorized_sources(task.tenant_id, watch.source_document_ids)
-        if sources is None:
-            scrub_watch(watch)
+        if not reconcile_watch_access(watch, sources, scope.watch_tasks) or task.state == State.BLOCKED:
             return None
         current_occurrence = (
             "before" not in comparison or task.state == State.COMPLETED or watch.pending_run_id == run.id
