@@ -28,6 +28,24 @@ def upgrade():
         op.create_foreign_key(
             "fk_watches_pending_run", "watches", "watch_runs", ["pending_run_id"], ["id"], ondelete="SET NULL",
         )
+        # The earlier revoke endpoint cleared the comparison and the revoked source hash.
+        # There is no occurrence pointer or safe baseline to recover from that run.
+        op.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (watch_id) watch_id, task_id
+                FROM watch_runs
+                WHERE task_id IS NOT NULL
+                ORDER BY watch_id, scheduled_for DESC
+            )
+            UPDATE watches w SET prior_snapshot = NULL
+            FROM latest JOIN agent_tasks task ON task.id = latest.task_id
+            WHERE w.id = latest.watch_id AND w.trigger->>'kind' = 'on_change'
+              AND task.state = 'blocked' AND task.outcome = 'source_access_changed'
+              AND EXISTS (
+                  SELECT 1 FROM json_each(task.source_versions) AS version
+                  WHERE json_typeof(version.value) = 'null'
+              )
+        """)
     run_columns = {column["name"] for column in inspector.get_columns("watch_runs")}
     if "superseded" not in run_columns:
         op.add_column("watch_runs", sa.Column("superseded", sa.Boolean(), nullable=False, server_default=sa.false()))

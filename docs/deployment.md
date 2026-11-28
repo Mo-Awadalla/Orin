@@ -155,6 +155,8 @@ superseded because they have no recorded source revision. It recovers the
 baseline from the last successful result or the before snapshot of a later
 unresolved change. The scheduler does not replay failed or explicitly revoked
 occurrences with the same evidence.
+If an older schema lacks the information needed to recover the latest revoked
+observation, the next check records a fresh baseline without replaying that change.
 
 An incomplete check does not mean nothing changed. The watch accepts up to 16
 processed, scan-clean documents and 32 KiB of combined source data per check.

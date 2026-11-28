@@ -870,14 +870,20 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_ded
             outcome="provider_error",
         )
         failed_run_id = insert_run(failed_watch, failed_id, after_c, current, 2)
+        revoked_watch = insert_watch("Do not replay revoked evidence after upgrade", current if early_schema else after_c)
+        revoked_id = "4" * 32
+        if early_schema:
+            older_id = "5" * 32
+            insert_task(older_id, "waiting", "Ask about an earlier observation", current_versions,
+                        turns=[{"step": 1, "tool": "ask_user", "id": "6" * 32, "text": "Which applies?", "answer": None}])
+            insert_run(revoked_watch, older_id, before_a, current, 4)
+        revoked_versions = {str(doc): None} if early_schema else current_versions
+        insert_task(revoked_id, "blocked", "Revoked fictional change", revoked_versions,
+                    outcome="source_access_changed")
+        revoked_run_id = insert_run(revoked_watch, revoked_id, after_c, current, 2)
+        db.session.execute(text("UPDATE watch_runs SET comparison = NULL WHERE id = :id"),
+                           {"id": revoked_run_id})
         if not early_schema:
-            revoked_watch = insert_watch("Do not replay revoked evidence after upgrade", after_c)
-            revoked_id = "4" * 32
-            insert_task(revoked_id, "blocked", "Revoked fictional change", current_versions,
-                        outcome="source_access_changed")
-            revoked_run_id = insert_run(revoked_watch, revoked_id, after_c, current, 2)
-            db.session.execute(text("UPDATE watch_runs SET comparison = NULL WHERE id = :id"),
-                               {"id": revoked_run_id})
             db.session.execute(text("UPDATE watches SET pending_run_id = :run WHERE id = :watch"),
                                {"run": revoked_run_id, "watch": revoked_watch})
         db.session.commit()
@@ -913,14 +919,13 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_ded
         db.session.expire_all()
         assert db.session.scalar(text("SELECT count(*) FROM agent_tasks")) == before_tasks
         assert db.session.get(Watch, failed_watch).last_outcome == "failed"
-        if not early_schema:
-            db.session.execute(update(Watch).where(Watch.id == revoked_watch).values(
-                next_due_at=db.session.scalar(text("select now() - interval '1 second'")),
-            ))
-            db.session.commit()
-            assert _work_once()
-            assert db.session.scalar(text("SELECT count(*) FROM agent_tasks")) == before_tasks
-            assert db.session.get(Watch, revoked_watch).last_outcome == "unchanged"
+        db.session.execute(update(Watch).where(Watch.id == revoked_watch).values(
+            next_due_at=db.session.scalar(text("select now() - interval '1 second'")),
+        ))
+        db.session.commit()
+        assert _work_once()
+        assert db.session.scalar(text("SELECT count(*) FROM agent_tasks")) == before_tasks
+        assert db.session.get(Watch, revoked_watch).last_outcome == ("baseline" if early_schema else "unchanged")
 
         db.session.rollback()
         downgrade(revision="0010_agent_tasks")
