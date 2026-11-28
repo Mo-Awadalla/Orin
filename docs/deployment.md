@@ -63,20 +63,23 @@ Recommended components:
 
 1. Run CI on the target commit.
 2. Build and tag the container image.
-3. Apply migrations: `flask --app run.py db upgrade`.
-4. Deploy app and worker with the same image and environment.
-5. Smoke test:
+3. Back up the database and storage before applying migrations. Keep the previous image tag.
+4. Apply migrations: `flask --app run.py db upgrade`.
+5. Deploy app and worker with the same image and environment.
+6. Smoke test:
    - admin login/token flow,
    - test upload,
    - job completion,
    - download token,
    - worker logs.
-6. Rotate bootstrap credentials after first admin setup if no longer needed.
+7. Rotate bootstrap credentials after first admin setup if no longer needed.
 
 ## 5. Rollback
 
-1. Keep the previous image tag and back up the database and storage.
-2. For a rollback from shared-agent watches, stop the new API and all workers.
+To roll back the shared-agent watch release:
+
+1. Stop the new API and all workers.
+2. Back up the database and storage before downgrading.
 3. From the new image, run `flask --app run.py db downgrade 0010_agent_tasks`
    with access to the production database. This deletes linked watch runs and
    clears their task results and questions. The old watch worker starts a new
