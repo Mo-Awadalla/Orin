@@ -59,8 +59,6 @@ def _owned_task(task_id: str) -> TaskScope | None:
         return None
     user = current_user()
     scope = lock_task(task_id, AgentTask.owner_id == user.id, AgentTask.tenant_id == user.tenant_id)
-    if scope is None or not lock_owner(scope.task.owner_id, scope.task.tenant_id):
-        return None
     return scope
 
 

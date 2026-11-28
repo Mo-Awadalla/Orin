@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from ..extensions import db
-from .evidence import Evidence, Locator, lock_owner
+from .evidence import Evidence, Locator
 from .models import AgentTask, State
 from .protocol import (
     MAX_MODEL_CALLS,
@@ -20,7 +20,7 @@ from .protocol import (
     render_tool,
 )
 from .provider import Provider, ProviderError
-from .tasks import Lease, TaskScope, block_task, claim, lock_claim, renew_lease, verified_evidence
+from .tasks import Lease, claim, lock_claim, renew_lease, verified_evidence
 
 
 @dataclass(frozen=True)
@@ -28,12 +28,6 @@ class Admission:
     step: int
     payload: bytes
 
-
-def _worker_evidence(scope: TaskScope) -> Evidence | None:
-    if not lock_owner(scope.task.owner_id, scope.task.tenant_id):
-        block_task(scope)
-        return None
-    return verified_evidence(scope)
 
 
 def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
@@ -86,7 +80,7 @@ def _messages(task: AgentTask, evidence: Evidence) -> list[dict]:
 def _admit(lease: Lease, model: str) -> Admission | None:
     with db.session.begin():
         scope = lock_claim(lease)
-        if scope is None or (evidence := _worker_evidence(scope)) is None:
+        if scope is None or (evidence := verified_evidence(scope)) is None:
             return None
         task = scope.task
         if task.model_calls >= MAX_MODEL_CALLS:
@@ -193,7 +187,7 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
         task = scope.task
         if task.model_calls != step or (task.steps and task.steps[-1]["step"] >= step):
             return False
-        evidence = _worker_evidence(scope)
+        evidence = verified_evidence(scope)
         if evidence is None:
             return False
         if isinstance(action, str):
@@ -206,6 +200,7 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
         ):
             assert evidence.comparison is not None
             scope.watch.prior_snapshot = evidence.comparison["after"]
+            scope.watch.prior_source_revisions = scope.run.source_revisions
             scope.watch.pending_run_id = None
         return task.state == State.RUNNING
 

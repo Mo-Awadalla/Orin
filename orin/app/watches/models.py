@@ -34,6 +34,7 @@ class Watch(db.Model):
     pending_run_id = db.Column(db.Integer, db.ForeignKey(
         "watch_runs.id", name="fk_watches_pending_run", ondelete="SET NULL", use_alter=True,
     ))
+    prior_source_revisions = db.Column(db.JSON(none_as_null=True))
     last_checked_at = db.Column(db.DateTime(timezone=True))
     last_outcome = db.Column(db.Enum(
         Outcome, values_callable=lambda outcomes: [outcome.value for outcome in outcomes],
@@ -62,6 +63,7 @@ class WatchRun(db.Model):
     scheduled_for = db.Column(db.DateTime(timezone=True), nullable=False)
     task_id = db.Column(db.String(32), db.ForeignKey("agent_tasks.id", name="fk_watch_runs_task_id", ondelete="CASCADE"))
     comparison = db.Column(db.JSON(none_as_null=True))
+    source_revisions = db.Column(db.JSON(none_as_null=True))
     superseded = db.Column(db.Boolean, nullable=False, server_default=db.false())
     finished_at = db.Column(db.DateTime(timezone=True), nullable=False)
     outcome = db.Column(db.Enum(

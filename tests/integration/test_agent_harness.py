@@ -333,6 +333,8 @@ def test_standing_watches_use_the_same_agent_after_restart(agent_app, provider):
         else:
             pytest.fail("The watch did not recheck the duplicate")
         assert [row["task_id"] for row in runs(change) if row.get("task_id")] == [task_id]
+        unchanged_report = next(row for row in runs(change) if row["task_id"] == task_id)
+        assert unchanged_report["superseded"] is False
 
         waiting = create("Ask which deadline applies to the weekly filing.", weekly_trigger)
         set_due(waiting, due)
@@ -550,3 +552,387 @@ def test_task_source_revocation_does_not_requeue_an_unchanged_watch(standing_wat
         edit_document(review_notes=NEXT_DECISION)
         replacement = observe()[1][0]["task_id"]
         assert replacement is not None and replacement != task_id
+
+
+def test_question_stays_stale_when_another_watch_observes_an_edit(standing_watch, provider):
+    client, owner, _, edit_document, create = standing_watch
+    edit_document(review_notes=PREVIOUS_DECISION)
+    question_watch = create("Ask which deadline applies to the weekly filing.",
+                            {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    change_watch = create()
+    with worker("watches"), worker():
+        task = question_watch()[1][0]["task_id"]
+        question = wait_for(client, owner, task, "waiting")["question"]
+        assert change_watch()[0]["last_outcome"] in {"baseline", "unchanged"}
+        edit_document(review_notes=CURRENT_DECISION)
+        change = change_watch()[1][0]["task_id"]
+        wait_for(client, owner, change, "completed")
+    edit_document(review_notes=PREVIOUS_DECISION)
+    path = f"{TASKS}/{task}"
+    old = client.get(path, headers=owner).json
+    assert old["superseded"] is True and old["question"] == question
+    response = client.post(path + "/answer", headers=owner, json={"question_id": question["id"], "answer": ANSWER})
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize("result_kind", ["report", "question"])
+def test_owner_deactivation_scrubs_watches_before_access_restores(standing_watch, provider, result_kind):
+    client, owner, _, _, create = standing_watch
+    created = client.post("/api/v1/users", headers=owner, json={
+        "email": "other-admin@example.test", "password": "fictional-admin-password", "role": "admin",
+    })
+    assert created.status_code == 201
+    login = client.post("/api/v1/auth/login", json={
+        "email": "other-admin@example.test", "password": "fictional-admin-password",
+    })
+    assert login.status_code == 200
+    admin = {"Authorization": "Bearer " + login.json["token"]}
+    users = client.get("/api/v1/users", headers=admin).json["users"]
+    owner_id = next(row["id"] for row in users if row["email"] == "owner@example.test")
+    account = f"/api/v1/users/{owner_id}"
+    goal = "Ask which deadline applies to the weekly filing." if result_kind == "question" else "Report the deadline."
+    other_goal = "Report the deadline." if result_kind == "question" else "Ask which deadline applies to the weekly filing."
+    observe = create(goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    observe_other = create(other_goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with worker("watches"), worker():
+        record, history = observe()
+        task = history[0]["task_id"]
+        previous = wait_for(client, owner, task, "waiting" if result_kind == "question" else "completed")
+        other_record, other_history = observe_other()
+        other_task = other_history[0]["task_id"]
+        other_previous = wait_for(
+            client, owner, other_task, "waiting" if result_kind != "question" else "completed",
+        )
+    path = f"{TASKS}/{task}"
+    other_path = f"{TASKS}/{other_task}"
+    history_path = f"/api/v1/watches/{record['id']}/runs"
+    other_history_path = f"/api/v1/watches/{other_record['id']}/runs"
+    assert client.post(account + "/deactivate", headers=admin).status_code == 200
+    assert client.get(path, headers=owner).status_code == 401
+
+    assert client.patch(account, headers=admin, json={"is_active": True}).status_code == 200
+    task_checks = [(task, path, previous, result_kind == "question"),
+                   (other_task, other_path, other_previous, result_kind != "question")]
+    for task_id, task_path, result, has_question in task_checks:
+        if has_question:
+            answer = client.post(task_path + "/answer", headers=owner, json={
+                "question_id": result["question"]["id"], "answer": ANSWER,
+            })
+            assert answer.status_code == 409
+        blocked = client.get(task_path, headers=owner).json
+        assert blocked["outcome"] == "source_access_changed" and blocked["question"] is None
+        assert blocked["result"]["citations"] == []
+        history_path = f"/api/v1/watches/{record['id']}/runs" if task_id == task else other_history_path
+        run = next(
+            row for row in client.get(history_path, headers=owner).json["runs"] if row["task_id"] == task_id
+        )
+        assert run["report"] is None and run["question"] is None and run["citations"] == []
+
+@pytest.mark.parametrize("result_kind", ["report", "question"])
+def test_scheduler_scrubs_all_tasks_after_source_access_is_lost_and_restored(
+    standing_watch, provider, result_kind,
+):
+    from sqlalchemy import select
+
+    from orin.app.models import Tenant, User
+    from orin.app.watches.models import Watch
+
+    client, owner, doc, _, create = standing_watch
+    goal = "Ask which deadline applies to the weekly filing." if result_kind == "question" else "Report changes."
+    observe = create(goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with worker("watches"), worker():
+        record, history = observe()
+        task_ids = [history[0]["task_id"]]
+        state = "waiting" if result_kind == "question" else "completed"
+        wait_for(client, owner, task_ids[0], state)
+        _, history = observe()
+        task_ids.append(history[0]["task_id"])
+        wait_for(client, owner, task_ids[1], state)
+
+    with client.application.app_context():
+        owner_row = db.session.scalar(select(User).where(User.email == "owner@example.test"))
+        original_tenant_id = owner_row.tenant_id
+        other_tenant = Tenant(name="Fictional restricted team", slug="fictional-restricted")
+        db.session.add(other_tenant)
+        db.session.flush()
+        db.session.execute(update(Document).where(Document.id == doc).values(tenant_id=other_tenant.id))
+        db.session.commit()
+
+    due_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Watch).where(Watch.id == record["id"]).values(next_due_at=due_at))
+    with worker("watches"):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            watches = client.get("/api/v1/watches", headers=owner).json["watches"]
+            current = next(row for row in watches if row["id"] == record["id"])
+            if current["last_outcome"] == "incomplete":
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("The scheduler did not record the lost source access")
+
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == doc).values(tenant_id=original_tenant_id))
+
+    history = client.get(f"/api/v1/watches/{record['id']}/runs", headers=owner).json["runs"]
+    for task in task_ids:
+        blocked = client.get(f"{TASKS}/{task}", headers=owner).json
+        assert blocked["outcome"] == "source_access_changed" and blocked["question"] is None
+        assert blocked["result"]["citations"] == []
+        run = next(row for row in history if row["task_id"] == task)
+        assert run["report"] is None and run["question"] is None and run["citations"] == []
+
+
+def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
+    from sqlalchemy import select, text
+
+    from orin.app.agent.evidence import lock_owner_state
+
+    client, owner, _, doc, _ = agent_app
+    started, finished = threading.Event(), threading.Event()
+    responses = []
+
+    with client.application.app_context(), db.session.begin():
+        owner_row = db.session.scalar(select(User).where(User.email == "owner@example.test"))
+        assert lock_owner_state(owner_row.id, owner_row.tenant_id, exclusive=True) is True
+        owner_row.is_active = False
+
+        def create_watch():
+            started.set()
+            response = client.application.test_client().post("/api/v1/watches", headers=owner, json={
+                "instruction": "Report decision changes.",
+                "source_document_ids": [doc],
+                "trigger": {"kind": "on_change"},
+                "confirmed": True,
+            })
+            responses.append(response.status_code)
+            finished.set()
+
+        request = threading.Thread(target=create_watch)
+        request.start()
+        assert started.wait(2)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            with db.engine.connect() as connection:
+                waiting = connection.scalar(text("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+                          AND query ILIKE '%SELECT users.is_active%'
+                    )
+                """))
+            if waiting:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("Watch creation did not wait for the owner lock")
+        assert not finished.is_set()
+
+    request.join(timeout=5)
+    assert not request.is_alive() and responses == [401]
+
+def test_revision_migration_invalidates_old_freshness_and_preserves_failed_dedup(agent_app):
+    from flask_migrate import downgrade, upgrade
+    from sqlalchemy import select, text
+
+    from orin.app.watches.models import Watch, WatchRun
+    from orin.app.watches.sources import lock_authorized_sources, snapshot_versions
+
+    client, owner, _, doc, _ = agent_app
+    with client.application.app_context():
+        owner_row = db.session.scalar(select(User).where(User.email == "owner@example.test"))
+        tenant_id = owner_row.tenant_id
+        db.session.execute(update(Document).where(Document.id == doc).values(
+            tenant_id=tenant_id, review_notes="Decision D",
+        ))
+        db.session.commit()
+        current_sources = lock_authorized_sources(tenant_id, [doc])
+        current = current_sources.snapshot
+        current_versions = snapshot_versions(current)
+        before_a = [dict(current[0], review_notes="Decision A")]
+        after_b = [dict(current[0], review_notes="Decision B")]
+        after_c = [dict(current[0], review_notes="Decision C")]
+        owner_id = owner_row.id
+        db.session.rollback()
+
+        downgrade(revision="0011_watch_agent_tasks")
+        db.session.execute(text("ALTER TABLE watches DROP CONSTRAINT IF EXISTS fk_watches_pending_run"))
+        db.session.execute(text("ALTER TABLE watches DROP COLUMN IF EXISTS pending_run_id"))
+        db.session.execute(text("ALTER TABLE watch_runs DROP COLUMN IF EXISTS superseded"))
+
+        def insert_watch(goal, prior):
+            return db.session.execute(text("""
+                INSERT INTO watches (
+                    owner_id, tenant_id, instruction, source_document_ids, trigger, created_at,
+                    next_due_at, prior_snapshot
+                ) VALUES (
+                    :owner, :tenant, :goal, CAST(:docs AS json), '{"kind":"on_change"}'::json,
+                    now(), now() + interval '10 days', CAST(:prior AS json)
+                ) RETURNING id
+            """), {
+                "owner": owner_id, "tenant": tenant_id, "goal": goal,
+                "docs": f"[{doc}]", "prior": json.dumps(prior),
+            }).scalar_one()
+
+        def insert_task(task_id, state, goal, versions, *, turns=None, outcome=None, result=None):
+            db.session.execute(text("""
+                INSERT INTO agent_tasks (
+                    id, owner_id, tenant_id, goal, source_versions, state, model_calls, turns, steps, outcome, result
+                ) VALUES (
+                    :id, :owner, :tenant, :goal, CAST(:versions AS json), :state, 1,
+                    CAST(:turns AS json), '[]'::json, :outcome, CAST(:result AS json)
+                )
+            """), {
+                "id": task_id, "owner": owner_id, "tenant": tenant_id, "goal": goal,
+                "versions": json.dumps(versions), "state": state, "turns": json.dumps(turns or []),
+                "outcome": outcome, "result": json.dumps(result) if result is not None else None,
+            })
+
+        def insert_run(watch_id, task_id, before, after, days):
+            return db.session.execute(text("""
+                INSERT INTO watch_runs (watch_id, scheduled_for, task_id, comparison, finished_at, outcome)
+                VALUES (:watch, now() - (:days * interval '1 day'), :task, CAST(:comparison AS json), now(), 'observed')
+                RETURNING id
+            """), {
+                "watch": watch_id, "task": task_id, "days": days,
+                "comparison": json.dumps({"before": before, "after": after}),
+            }).scalar_one()
+
+        legacy_watch = insert_watch("Legacy report", None)
+        legacy_run_id = db.session.execute(text("""
+            INSERT INTO watch_runs (watch_id, scheduled_for, finished_at, outcome, report, citations)
+            VALUES (:watch, now(), now(), 'report', 'Legacy fictional report', '[]'::json)
+            RETURNING id
+        """), {"watch": legacy_watch}).scalar_one()
+
+        waiting_watch = insert_watch("Old waiting report", after_b)
+        waiting_id = "a" * 32
+        insert_task(
+            waiting_id, "waiting", "Ask which deadline applies", snapshot_versions(after_b),
+            turns=[{"step": 1, "tool": "ask_user", "id": "d" * 32, "text": "Which applies?", "answer": None}],
+        )
+        waiting_run_id = insert_run(waiting_watch, waiting_id, before_a, after_b, 4)
+
+        sequence_watch = insert_watch("Completed after an older waiting task", after_c)
+        earlier_id, later_id = "b" * 32, "e" * 32
+        insert_task(
+            earlier_id, "waiting", "Ask about the first amendment", snapshot_versions(after_b),
+            turns=[{"step": 1, "tool": "ask_user", "id": "f" * 32, "text": "Which applies?", "answer": None}],
+        )
+        insert_run(sequence_watch, earlier_id, before_a, after_b, 4)
+        insert_task(
+            later_id, "completed", "Report the later amendment", snapshot_versions(after_c),
+            outcome="finished", result={"text": "Completed fictional report.", "citations": []},
+        )
+        insert_run(sequence_watch, later_id, after_b, after_c, 3)
+
+        failed_watch = insert_watch("Do not retry a failed occurrence after upgrade", current)
+        failed_id = "c" * 32
+        insert_task(
+            failed_id, "failed", "Report the failed fictional change", current_versions,
+            outcome="provider_error",
+        )
+        failed_run_id = insert_run(failed_watch, failed_id, after_c, current, 2)
+        db.session.commit()
+
+        upgrade(revision="0012_watch_source_revisions")
+        legacy = db.session.get(WatchRun, legacy_run_id)
+        waiting_run = db.session.get(WatchRun, waiting_run_id)
+        failed_run = db.session.get(WatchRun, failed_run_id)
+        waiting_cursor = db.session.get(Watch, waiting_watch)
+        sequence_cursor = db.session.get(Watch, sequence_watch)
+        failed_cursor = db.session.get(Watch, failed_watch)
+        assert legacy.superseded and waiting_run.superseded and failed_run.superseded
+        assert waiting_cursor.prior_snapshot == before_a
+        assert sequence_cursor.prior_snapshot == after_c
+        assert failed_cursor.prior_snapshot == after_c and failed_cursor.pending_run_id == failed_run_id
+
+        waiting_view = client.get(f"{TASKS}/{waiting_id}", headers=owner).json
+        assert waiting_view["superseded"] and waiting_view["question"]["text"] == "Which applies?"
+        answer = client.post(f"{TASKS}/{waiting_id}/answer", headers=owner, json={
+            "question_id": "d" * 32, "answer": ANSWER,
+        })
+        assert answer.status_code == 409
+
+        before_tasks = db.session.scalar(text("SELECT count(*) FROM agent_tasks"))
+        db.session.execute(update(Watch).where(Watch.id == failed_watch).values(
+            next_due_at=db.session.scalar(text("select now() - interval '1 second'")),
+        ))
+        db.session.commit()
+        db.session.expire_all()
+        from orin.app.watches.worker import _work_once
+
+        assert _work_once()
+        db.session.expire_all()
+        assert db.session.scalar(text("SELECT count(*) FROM agent_tasks")) == before_tasks
+        assert db.session.get(Watch, failed_watch).last_outcome == "failed"
+
+
+def test_auto_created_postgres_installs_watch_revision_trigger(monkeypatch):
+    from flask_migrate import upgrade
+    from sqlalchemy import text
+
+    base_url = os.environ.get("ORIN_AGENT_TEST_DATABASE_URL")
+    if not base_url:
+        pytest.skip("Set ORIN_AGENT_TEST_DATABASE_URL to a PostgreSQL database")
+    base = make_url(base_url)
+    if base.drivername == "postgresql":
+        base = base.set(drivername="postgresql+psycopg2")
+    engine = create_engine(base)
+    schema = "watch_create_" + uuid4().hex
+    with engine.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    isolated = base.update_query_dict({"options": f"-csearch_path={schema}"})
+    schema_engine = create_engine(isolated)
+    for name, value in {
+        "DATABASE_URL": isolated.render_as_string(hide_password=False),
+        "AUTO_CREATE_DB": "0",
+        "FLASK_SKIP_DOTENV": "1",
+        "SECRET_KEY": "fictional-watch-revision-test",
+        "API_KEY": "fictional-watch-revision-api-key",
+        "RATE_LIMIT_ENABLED": "0",
+        "BOOTSTRAP_ADMIN_EMAIL": "",
+        "BOOTSTRAP_ADMIN_PASSWORD": "",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    migration_app = create_app()
+    try:
+        with migration_app.app_context():
+            upgrade(directory=str(ROOT / "migrations"))
+    finally:
+        with migration_app.app_context():
+            db.engine.dispose()
+
+    with schema_engine.begin() as connection:
+        connection.execute(text("DROP TRIGGER documents_watch_revision ON documents"))
+    monkeypatch.setenv("AUTO_CREATE_DB", "1")
+    app = create_app()
+    try:
+        with app.app_context():
+            tenant = Tenant(name="Fictional revision team", slug="fictional-revision-team")
+            db.session.add(tenant)
+            db.session.flush()
+            document = Document(
+                tenant_id=tenant.id, original_name="Fictional revision.txt", stored_path="unused",
+                status=DocumentStatus.COMPLETED, scan_status=ScanStatus.CLEAN, extracted_text="A",
+            )
+            db.session.add(document)
+            db.session.flush()
+            document_id = document.id
+            db.session.commit()
+            db.session.execute(update(Document).where(Document.id == document_id).values(review_notes="B"))
+            db.session.expire_all()
+            assert db.session.get(Document, document_id).watch_revision == 1
+            db.session.execute(update(Document).where(Document.id == document_id).values(review_notes="A"))
+            db.session.expire_all()
+            assert db.session.get(Document, document_id).watch_revision == 2
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+        schema_engine.dispose()
+        with engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        engine.dispose()

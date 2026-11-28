@@ -37,10 +37,27 @@ class Source:
     eligible: bool
 
 
+def lock_owner_row(
+    owner_id: int, tenant_id: int, *, exclusive: bool = False, nowait: bool = False,
+) -> User | None:
+    return db.session.scalar(
+        select(User).where(User.id == owner_id, User.tenant_id == tenant_id)
+        .with_for_update(read=not exclusive, nowait=nowait).execution_options(populate_existing=True)
+    )
+
+
+def lock_owner_state(
+    owner_id: int, tenant_id: int, *, exclusive: bool = False, nowait: bool = False,
+) -> bool | None:
+    return db.session.scalar(
+        select(User.is_active).where(
+            User.id == owner_id, User.tenant_id == tenant_id,
+        ).with_for_update(read=not exclusive, nowait=nowait)
+    )
+
+
 def lock_owner(owner_id: int, tenant_id: int) -> bool:
-    return db.session.scalar(select(User.id).where(
-        User.id == owner_id, User.tenant_id == tenant_id, User.is_active.is_(True),
-    ).with_for_update(read=True)) is not None
+    return lock_owner_state(owner_id, tenant_id) is True
 
 
 def lock_sources(tenant_id: int, ids: list[int]) -> dict[int, Source]:

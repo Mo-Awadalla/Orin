@@ -26,6 +26,7 @@ def create_app():
     from .api.routes import api_bp
     from .main.routes import main_bp
     from .watches import watches_bp, watches_cli
+    from .watches.sources import install_watch_revision_trigger
 
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp, url_prefix="/api/v1")
@@ -50,6 +51,7 @@ def create_app():
         with app.app_context():
             from .auth import bootstrap_default_identity
             db.create_all()
+            install_watch_revision_trigger(db.engine)
             bootstrap_default_identity()
 
     return app

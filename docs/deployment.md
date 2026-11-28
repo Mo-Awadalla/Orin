@@ -76,9 +76,10 @@ Recommended components:
 ## 5. Rollback
 
 - Keep the previous image tag available.
-- Take database/storage backups before migrations.
-- Roll back app and worker image together.
-- If a migration is not reversible, restore from the backup taken before deployment.
+- Take database and storage backups before migrations.
+- Roll back the app and worker image together.
+- Downgrading `0011_watch_agent_tasks` deletes every linked watch run, task result, and question created after that migration. Restore a backup from before the migration to recover that history. Any post-backup history is lost.
+- Downgrading `0012_watch_source_revisions` marks linked history superseded, blocks pending tasks, and resets watch baselines. The next check records a new baseline. Changes before that check are not reported.
 
 ## 6. Run proactive watches
 
@@ -122,6 +123,11 @@ If a source becomes temporarily unreadable, the watch keeps the last evaluated
 baseline while access still holds. A newer observation can replace a pending
 comparison without advancing the baseline. Unchanged checks update watch status
 without adding a history entry.
+PostgreSQL increments a document revision when watched content or metadata
+changes. Each linked watch run records those revisions. A later read or worker
+step marks the run superseded if a revision changed, even if the original text
+was restored. An on-change watch can still miss an edit that reverts before its
+next source check.
 A failed change task stays visible. The watch does not retry the same evidence
 automatically or advance its baseline after a failure.
 
@@ -136,6 +142,13 @@ through the agent endpoints below. If the documents change, earlier reports and
 questions remain readable with `superseded: true` while you retain access to
 the sources. Superseded questions cannot resume. A queued or running task on
 an older snapshot stops without publishing a result.
+The `0012_watch_source_revisions` migration marks unlinked legacy reports and
+questions as superseded because they have no recorded source revision. It also
+supersedes linked history from earlier PR #11 builds. The migration uses the
+last successful result as the baseline, or the before snapshot of a later
+unresolved change. It preserves a failed run pointer to prevent retrying the
+same evidence. The next observation compares current sources with the baseline
+and queues a task only if they differ.
 
 An incomplete check does not mean nothing changed. The watch accepts up to 16
 processed, scan-clean documents and 32 KiB of combined source data per check.
@@ -146,6 +159,8 @@ matter-level permissions.
 Stop the watch with `POST /api/v1/watches/<id>/revoke`. Revocation blocks
 linked tasks and withholds previous results. It cannot recall text already
 admitted to a model request.
+When a check finds that the owner or a selected source lost access, Orin clears
+linked reports and questions. Restoring access does not restore that content.
 
 ## 7. Run the headless agent
 

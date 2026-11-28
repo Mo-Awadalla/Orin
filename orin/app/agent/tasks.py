@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import and_, cast, func, literal, or_, select, update
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import and_, func, or_, select
 
 from ..extensions import db
-from .evidence import Evidence, lock_sources, versions
+from .evidence import Evidence, lock_owner, lock_sources, versions
 from .models import AgentTask, BlockReason, State
 from .provider import REQUEST_SECONDS
 
@@ -32,6 +31,7 @@ class TaskScope:
     task: AgentTask
     run: WatchRun | None = None
     watch: Watch | None = None
+    watch_tasks: dict[str, AgentTask] | None = None
 
 
 def enqueue_task(owner_id: int, tenant_id: int, goal: str, source_versions: dict[str, str]) -> AgentTask:
@@ -46,7 +46,11 @@ def enqueue_task(owner_id: int, tenant_id: int, goal: str, source_versions: dict
 def lock_task(task_id: str, *conditions) -> TaskScope | None:
     from ..watches.models import Watch, WatchRun
 
-    # The run link is immutable. Read it first and take the watch lock before reading its snapshot.
+    identity = db.session.execute(select(AgentTask.owner_id, AgentTask.tenant_id).where(
+        AgentTask.id == task_id, *conditions,
+    )).one_or_none()
+    if identity is None or not lock_owner(*identity):
+        return None
     watch_id = db.session.scalar(select(WatchRun.watch_id).where(WatchRun.task_id == task_id))
     watch = None
     if watch_id is not None:
@@ -76,22 +80,70 @@ def lock_watch_tasks(watch_id: int) -> dict[str, AgentTask]:
     return {task.id: task for task in tasks}
 
 
-def supersede_watch_runs(watch_id: int, current_versions: dict[str, str]) -> None:
-    from ..watches.models import WatchRun
+def scrub_watch(watch: Watch, tasks: dict[str, AgentTask] | None = None) -> None:
+    from ..watches.models import Outcome, WatchRun
 
-    different_target = select(AgentTask.id).where(
-        AgentTask.id == WatchRun.task_id,
-        cast(AgentTask.source_versions, JSONB) != literal(current_versions, type_=JSONB),
-    ).correlate(WatchRun)
-    db.session.execute(update(WatchRun).where(
-        WatchRun.watch_id == watch_id, WatchRun.superseded.is_(False), different_target.exists(),
-    ).values(superseded=True))
+    has_history = db.session.scalar(select(WatchRun.id).where(
+        WatchRun.watch_id == watch.id,
+        or_(WatchRun.comparison.is_not(None), WatchRun.report.is_not(None), WatchRun.citations.is_not(None)),
+    ).limit(1))
+    if (
+        watch.prior_snapshot is None and watch.prior_source_revisions is None
+        and watch.pending_run_id is None and has_history is None
+    ):
+        return
+    if tasks is None:
+        tasks = lock_watch_tasks(watch.id)
+
+    watch.prior_snapshot = None
+    watch.prior_source_revisions = None
+    watch.pending_run_id = None
+    runs = db.session.scalars(select(WatchRun).where(WatchRun.watch_id == watch.id)).all()
+    for run in runs:
+        run.superseded = True
+        run.comparison = None
+        if run.task_id is not None:
+            block_task(TaskScope(tasks[run.task_id], run, watch))
+        elif run.outcome in (Outcome.REPORT, Outcome.QUESTION):
+            run.outcome, run.report, run.citations = Outcome.INCOMPLETE, None, None
+
+
+
+def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
+    from ..watches.models import Outcome, Watch, WatchRun
+    from ..watches.schedule import next_due
+
+    watches = db.session.scalars(
+        select(Watch).where(
+            Watch.owner_id == owner_id, Watch.tenant_id == tenant_id,
+        ).order_by(Watch.id).with_for_update()
+    ).all()
+    now = datetime.now(timezone.utc)
+    for watch in watches:
+        scrub_watch(watch)
+        watch.last_checked_at = now
+        watch.last_outcome = Outcome.INCOMPLETE
+        watch.next_due_at = now + timedelta(minutes=1) if watch.trigger["kind"] == "on_change" else next_due(
+            watch.trigger, now,
+        )
+
+    linked_ids = select(WatchRun.task_id).join(Watch, Watch.id == WatchRun.watch_id).where(
+        Watch.owner_id == owner_id, Watch.tenant_id == tenant_id, WatchRun.task_id.is_not(None),
+    )
+    direct_tasks = db.session.scalars(select(AgentTask).where(
+        AgentTask.owner_id == owner_id, AgentTask.tenant_id == tenant_id, AgentTask.id.not_in(linked_ids),
+    ).order_by(AgentTask.id).with_for_update())
+    for task in direct_tasks:
+        block_task(TaskScope(task))
 
 
 def block_task(scope: TaskScope, reason: BlockReason = BlockReason.ACCESS_CHANGED) -> None:
     scope.task.block(reason)
     if scope.run is not None:
+        scope.run.superseded = True
         scope.run.comparison = None
+
+
 
 
 def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) -> Evidence | None:
@@ -114,21 +166,25 @@ def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) 
     ):
         from ..watches.sources import lock_authorized_sources, snapshot_versions
 
-        if snapshot_versions(comparison["after"]) == task.source_versions:
-            sources = sources or lock_authorized_sources(task.tenant_id, watch.source_document_ids)
-            if sources is not None:
-                current_occurrence = (
-                    "before" not in comparison or task.state == State.COMPLETED or watch.pending_run_id == run.id
-                )
-                if current_occurrence and not run.superseded and sources.snapshot == comparison["after"]:
-                    return Evidence(task.tenant_id, {}, comparison)
-                if not run.superseded and sources.snapshot is not None and sources.snapshot != comparison["after"]:
-                    supersede_watch_runs(watch.id, snapshot_versions(sources.snapshot))
-                if run.superseded or sources.snapshot is not None:
-                    run.superseded = True
-                    if task.state in (State.QUEUED, State.RUNNING):
-                        block_task(scope, BlockReason.SUPERSEDED)
-                return None
+        sources = sources or lock_authorized_sources(task.tenant_id, watch.source_document_ids)
+        if sources is None:
+            scrub_watch(watch)
+            return None
+        current_occurrence = (
+            "before" not in comparison or task.state == State.COMPLETED or watch.pending_run_id == run.id
+        )
+        current = (
+            sources.snapshot is not None
+            and sources.snapshot == comparison["after"]
+            and sources.revisions == run.source_revisions
+            and snapshot_versions(comparison["after"]) == task.source_versions
+        )
+        if current_occurrence and not run.superseded and current:
+            return Evidence(task.tenant_id, {}, comparison)
+        run.superseded = True
+        if task.state in (State.QUEUED, State.RUNNING):
+            block_task(scope, BlockReason.SUPERSEDED)
+        return None
     block_task(scope)
     return None
 

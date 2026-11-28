@@ -338,19 +338,28 @@ def update_user(user_id):
     if not user:
         return jsonify({"error": "User not found"}), 404
     data = request.get_json(silent=True) or {}
+    if "role" in data and data["role"] not in {r.value for r in UserRole}:
+        return jsonify({"error": "Invalid role"}), 400
+    password = data.get("password") or ""
+    if "password" in data and len(password) < 8:
+        return jsonify({"error": "password must be at least 8 characters"}), 400
+    if "is_active" in data:
+        from ..agent.evidence import lock_owner_row
+
+        user = lock_owner_row(user.id, user.tenant_id, exclusive=True)
+        if user is None:
+            return jsonify({"error": "User not found"}), 404
+        if not bool(data["is_active"]) or not user.is_active:
+            from ..agent.tasks import scrub_owner_access
+
+            scrub_owner_access(user.id, user.tenant_id)
     if "name" in data:
         user.name = (data.get("name") or "").strip() or user.name
     if "role" in data:
-        role = data.get("role")
-        if role not in {r.value for r in UserRole}:
-            return jsonify({"error": "Invalid role"}), 400
-        user.role = UserRole(role)
+        user.role = UserRole(data["role"])
     if "is_active" in data:
-        user.is_active = bool(data.get("is_active"))
+        user.is_active = bool(data["is_active"])
     if "password" in data:
-        password = data.get("password") or ""
-        if len(password) < 8:
-            return jsonify({"error": "password must be at least 8 characters"}), 400
         user.set_password(password)
     audit("user.update", details={"user_id": user.id})
     db.session.commit()
@@ -363,6 +372,13 @@ def deactivate_user(user_id):
     user = User.query.filter_by(id=user_id, tenant_id=current_tenant_id()).first()
     if not user:
         return jsonify({"error": "User not found"}), 404
+    from ..agent.evidence import lock_owner_row
+    from ..agent.tasks import scrub_owner_access
+
+    user = lock_owner_row(user.id, user.tenant_id, exclusive=True)
+    if user is None:
+        return jsonify({"error": "User not found"}), 404
+    scrub_owner_access(user.id, user.tenant_id)
     user.is_active = False
     audit("user.deactivate", details={"user_id": user.id})
     db.session.commit()

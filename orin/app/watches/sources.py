@@ -5,11 +5,10 @@ from datetime import date
 from enum import Enum
 from typing import NotRequired, TypedDict, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 
 from ..extensions import db
 from ..models import Document, DocumentStatus, ScanStatus
-
 
 MAX_SOURCE_DOCUMENTS = 16
 MAX_SNAPSHOT_BYTES = 32_768
@@ -28,6 +27,7 @@ Snapshot = list[SnapshotDocument]
 @dataclass(frozen=True)
 class AuthorizedSources:
     snapshot: Snapshot | None
+    revisions: dict[str, int]
 
 
 class Comparison(TypedDict):
@@ -41,6 +41,8 @@ _SOURCE_FIELDS = (
     Document.review_date, Document.termination_date, Document.retention_category, Document.execution_status,
     Document.review_status,
 )
+
+_WATCH_REVISION_FIELDS = (Document.tenant_id, Document.status, Document.scan_status, *_SOURCE_FIELDS)
 
 
 def _selected(tenant_id: int, document_ids: list[int], *columns):
@@ -75,29 +77,64 @@ def _source_value(value: str | date | Enum | None) -> str | None:
     return value
 
 
-def read_sources(tenant_id: int, document_ids: list[int]) -> Snapshot | None:
-    query = _selected(tenant_id, document_ids, *_SOURCE_FIELDS).where(
-        Document.status == DocumentStatus.COMPLETED,
-        Document.scan_status == ScanStatus.CLEAN,
-        func.octet_length(Document.extracted_text)
-        + func.coalesce(func.octet_length(Document.review_notes), 0) <= MAX_SNAPSHOT_BYTES,
+def lock_authorized_sources(tenant_id: int, document_ids: list[int]) -> AuthorizedSources | None:
+    byte_length = (
+        func.octet_length if db.session.get_bind().dialect.name == "postgresql" else func.length
     )
-    rows = db.session.execute(query).all()
+    content_bytes = (
+        byte_length(Document.extracted_text)
+        + func.coalesce(byte_length(Document.review_notes), 0)
+    )
+    rows = db.session.execute(_selected(
+        tenant_id, document_ids, Document.watch_revision, Document.status, Document.scan_status, content_bytes,
+        func.trim(Document.extracted_text) != "",
+    )).all()
     if [row[0] for row in rows] != document_ids:
         return None
+    revisions = {str(document_id): revision for document_id, revision, *_ in rows}
+    if any(
+        status != DocumentStatus.COMPLETED or scan_status != ScanStatus.CLEAN
+        or size is None or not has_text
+        for _, _, status, scan_status, size, has_text in rows
+    ) or sum(size for _, _, _, _, size, _ in rows) > MAX_SNAPSHOT_BYTES:
+        return AuthorizedSources(None, revisions)
+
+    rows = db.session.execute(_selected(tenant_id, document_ids, *_SOURCE_FIELDS)).all()
     snapshot: Snapshot = []
     for document_id, *values in rows:
         doc = {column.key: _source_value(value) for column, value in zip(_SOURCE_FIELDS, values, strict=True)}
-        if not doc["extracted_text"].strip():
-            return None
         snapshot.append(cast(SnapshotDocument, {"document_id": document_id, **doc}))
     serialized = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
     if len(serialized.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
-        return None
-    return snapshot
+        return AuthorizedSources(None, revisions)
+    return AuthorizedSources(snapshot, revisions)
 
 
-def lock_authorized_sources(tenant_id: int, document_ids: list[int]) -> AuthorizedSources | None:
-    if not sources_are_authorized(tenant_id, document_ids):
-        return None
-    return AuthorizedSources(read_sources(tenant_id, document_ids))
+def install_watch_revision_trigger(engine) -> None:
+    if engine.dialect.name != "postgresql":
+        return
+    inspector = inspect(engine)
+    if not inspector.has_table("documents"):
+        return
+    columns = {column["name"] for column in inspector.get_columns("documents")}
+    if "watch_revision" not in columns:
+        return
+
+    watched_columns = ", ".join(column.name for column in _WATCH_REVISION_FIELDS)
+    new_values = ", ".join(f"NEW.{column.name}" for column in _WATCH_REVISION_FIELDS)
+    old_values = ", ".join(f"OLD.{column.name}" for column in _WATCH_REVISION_FIELDS)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("""
+            CREATE OR REPLACE FUNCTION increment_watch_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.watch_revision := OLD.watch_revision + 1;
+                RETURN NEW;
+            END;
+            $$
+        """)
+        connection.exec_driver_sql("DROP TRIGGER IF EXISTS documents_watch_revision ON documents")
+        connection.exec_driver_sql(f"""
+            CREATE TRIGGER documents_watch_revision BEFORE UPDATE OF {watched_columns} ON documents
+            FOR EACH ROW WHEN (ROW({new_values}) IS DISTINCT FROM ROW({old_values}))
+            EXECUTE FUNCTION increment_watch_revision()
+        """)
