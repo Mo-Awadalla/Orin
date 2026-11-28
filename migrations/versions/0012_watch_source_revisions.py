@@ -20,9 +20,10 @@ def upgrade():
     op.add_column("documents", sa.Column("watch_access_revision", sa.BigInteger(), nullable=False, server_default="0"))
     op.add_column("watch_runs", sa.Column("source_revisions", sa.JSON(none_as_null=True)))
     op.add_column("watches", sa.Column("source_access_revisions", sa.JSON(none_as_null=True)))
-    op.add_column("watches", sa.Column("weekly_retry_slot", sa.DateTime(timezone=True)))
     inspector = sa.inspect(op.get_bind())
     watch_columns = {column["name"] for column in inspector.get_columns("watches")}
+    if "weekly_retry_slot" not in watch_columns:
+        op.add_column("watches", sa.Column("weekly_retry_slot", sa.DateTime(timezone=True)))
     if "pending_run_id" not in watch_columns:
         op.add_column("watches", sa.Column("pending_run_id", sa.Integer()))
         op.create_foreign_key(
@@ -166,7 +167,6 @@ def downgrade():
         ) AND state IN ('queued', 'running', 'waiting')
     """)
     op.execute("UPDATE watches SET pending_run_id = NULL, prior_snapshot = NULL")
-    op.drop_column("watches", "weekly_retry_slot")
     op.drop_column("watches", "source_access_revisions")
     op.drop_column("watch_runs", "source_revisions")
     op.execute("DROP TRIGGER documents_watch_revision ON documents")

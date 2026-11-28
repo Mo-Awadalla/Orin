@@ -1,4 +1,4 @@
-"""Keep the retry deadline for a weekly watch's linked task."""
+"""Persist the deadline and spent retry marker for weekly agent tasks."""
 import sqlalchemy as sa
 from alembic import op
 

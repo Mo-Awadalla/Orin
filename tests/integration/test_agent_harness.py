@@ -838,29 +838,52 @@ def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
     assert not request.is_alive() and responses == [401]
 
 
-def test_released_watch_schema_recovers_inflight_weekly_slot(agent_app):
+@pytest.mark.parametrize("legacy_state", ["first_claim", "backoff", "retry_claim"])
+def test_released_watch_schema_recovers_inflight_weekly_slot(agent_app, provider, legacy_state):
     from flask_migrate import downgrade
     from sqlalchemy import text
 
+    from orin.app.watches.models import Watch
+
     client, owner, _, doc, _ = agent_app
-    slot = datetime.now(timezone.utc) - timedelta(minutes=1)
+    requests, _, _ = provider
+    retry_pending = legacy_state == "backoff"
+    retry_spent = legacy_state != "first_claim"
+    now = datetime.now(timezone.utc)
+    slot = now - timedelta(minutes=1)
+    retry_at = now + timedelta(minutes=1)
+    lease_expires_at = retry_at if retry_pending else now + timedelta(seconds=90)
     trigger = {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"}
     with client.application.app_context():
         downgrade(revision="0010_agent_tasks")
         watch_id = db.session.execute(text("""
             INSERT INTO watches (
-                owner_id, tenant_id, instruction, source_document_ids, trigger, created_at, next_due_at
+                owner_id, tenant_id, instruction, source_document_ids, trigger, created_at, next_due_at,
+                last_checked_at, last_outcome
             )
-            SELECT id, tenant_id, 'Recover the weekly report', json_build_array(:doc), CAST(:trigger AS json),
-                   now() - interval '7 days', now() + interval '7 days'
+            SELECT id, tenant_id, 'Retry the weekly filing report.', json_build_array(:doc), CAST(:trigger AS json),
+                   now() - interval '7 days', :slot, :checked, :outcome
             FROM users WHERE email = 'owner@example.test' RETURNING id
-        """), {"doc": doc, "trigger": json.dumps(trigger)}).scalar_one()
+        """), {
+            "doc": doc, "trigger": json.dumps(trigger), "slot": slot,
+            "checked": now if retry_spent else None, "outcome": "failed" if retry_spent else None,
+        }).scalar_one()
         db.session.execute(text("""
             INSERT INTO watch_runs (watch_id, scheduled_for, attempts, lease_token, lease_expires_at)
-            VALUES (:watch, :slot, 1, 'old-worker-lease', now() + interval '1 minute')
-        """), {"watch": watch_id, "slot": slot})
+            VALUES (:watch, :slot, :attempts, 'old-worker-lease', :lease_expires_at)
+        """), {
+            "watch": watch_id, "slot": slot, "attempts": 2 if legacy_state == "retry_claim" else 1,
+            "lease_expires_at": lease_expires_at,
+        })
         db.session.commit()
         upgrade()
+
+    watches = client.get("/api/v1/watches", headers=owner).json["watches"]
+    watch, = watches
+    assert datetime.fromisoformat(watch["next_due_at"]) == (retry_at if retry_pending else slot)
+    if retry_pending:
+        with client.application.app_context(), db.session.begin():
+            db.session.execute(update(Watch).where(Watch.id == watch_id).values(next_due_at=slot))
 
     with worker("watches"):
         deadline = time.monotonic() + 8
@@ -876,6 +899,18 @@ def test_released_watch_schema_recovers_inflight_weekly_slot(agent_app):
     run, = history
     assert datetime.fromisoformat(run["scheduled_for"]) == slot
     assert run["outcome"] == "observed" and run["task_id"]
+    task_id = run["task_id"]
+    started = datetime.now(timezone.utc)
+    with worker():
+        if retry_spent:
+            result = wait_for(client, owner, task_id, "failed")
+            assert result["outcome"] == "provider_error"
+            assert len(requests) == 1
+        else:
+            wait_for_weekly_retry(client, owner, task_id, requests)
+            make_weekly_retry_due(client, task_id, started)
+            result = wait_for(client, owner, task_id, "completed")
+            assert result["result"]["citations"][0]["quote"] == PASSAGE
 
 
 @pytest.mark.parametrize("early_schema", [False, True])
@@ -905,6 +940,7 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_ded
 
         downgrade(revision="0011_watch_agent_tasks")
         if early_schema:
+            db.session.execute(text("ALTER TABLE watches DROP COLUMN IF EXISTS weekly_retry_slot"))
             db.session.execute(text("ALTER TABLE watches DROP CONSTRAINT IF EXISTS fk_watches_pending_run"))
             db.session.execute(text("ALTER TABLE watches DROP COLUMN IF EXISTS pending_run_id"))
             db.session.execute(text("ALTER TABLE watch_runs DROP COLUMN IF EXISTS superseded"))

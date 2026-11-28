@@ -110,7 +110,7 @@ endpoint before starting watch workers. Start the upgraded app and apply migrati
 Start the upgraded workers only after every API instance is on the new release:
 
 ```bash
-docker compose up -d --build --wait app worker
+docker compose up -d --build --wait app worker &&
 docker compose --profile watches up -d --build watch-worker agent-worker
 ```
 
@@ -151,6 +151,7 @@ sources are unreadable or the model evaluation fails, the same slot gets one
 retry after one minute. Both failures share that retry. A model retry uses the
 same task, rechecks source access and freshness, and stays within the task's
 model call budget.
+The upgrade preserves a weekly retry already scheduled by the old worker.
 
 Read private results at `GET /api/v1/watches/<id>/runs`. A run with a `task_id`
 links to the normal agent task. Read its trace or answer its pending question

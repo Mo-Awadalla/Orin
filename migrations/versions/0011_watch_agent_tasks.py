@@ -2,7 +2,6 @@
 import sqlalchemy as sa
 from alembic import op
 
-
 revision = "0011_watch_agent_tasks"
 down_revision = "0010_agent_tasks"
 branch_labels = None
@@ -20,6 +19,7 @@ def _replace_outcome_checks(outcomes):
 
 
 def upgrade():
+    op.add_column("watches", sa.Column("weekly_retry_slot", sa.DateTime(timezone=True)))
     # The old claim did not advance the schedule or baseline until publication.
     op.execute("""
         UPDATE watches SET next_due_at = LEAST(watches.next_due_at, pending.scheduled_for)
@@ -28,6 +28,20 @@ def upgrade():
             FROM watch_runs WHERE outcome IS NULL GROUP BY watch_id
         ) AS pending
         WHERE watches.id = pending.watch_id AND watches.revoked_at IS NULL
+    """)
+    # A legacy weekly retry kept the slot as next_due_at and used the lease as its backoff deadline.
+    op.execute("""
+        UPDATE watches w SET weekly_retry_slot = run.scheduled_for,
+            next_due_at = CASE WHEN run.attempts = 1 THEN run.lease_expires_at ELSE w.next_due_at END
+        FROM watch_runs run
+        WHERE run.watch_id = w.id AND run.scheduled_for = w.next_due_at
+          AND w.revoked_at IS NULL AND w.trigger->>'kind' = 'weekly' AND run.outcome IS NULL
+          AND (
+              run.attempts > 1 OR (
+                  w.last_outcome IN ('failed', 'incomplete') AND w.last_checked_at >= run.scheduled_for
+                  AND run.lease_expires_at = w.last_checked_at + interval '1 minute'
+              )
+          )
     """)
     op.execute("DELETE FROM watch_runs WHERE outcome IS NULL")
     op.drop_constraint("ck_watch_runs_lease", "watch_runs", type_="check")
@@ -56,6 +70,7 @@ def upgrade():
 def downgrade():
     op.drop_constraint("fk_watches_pending_run", "watches", type_="foreignkey")
     op.drop_column("watches", "pending_run_id")
+    op.drop_column("watches", "weekly_retry_slot")
     # Do not let the old agent treat an unlinked watch task as a direct request.
     op.execute("""
         UPDATE agent_tasks SET state = 'blocked', outcome = 'source_access_changed',
