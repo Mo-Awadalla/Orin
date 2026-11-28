@@ -68,9 +68,12 @@ def upgrade():
 
 
 def downgrade():
-    op.drop_constraint("fk_watches_pending_run", "watches", type_="foreignkey")
-    op.drop_column("watches", "pending_run_id")
-    op.drop_column("watches", "weekly_retry_slot")
+    inspector = sa.inspect(op.get_bind())
+    watch_columns = {column["name"] for column in inspector.get_columns("watches")}
+    run_columns = {column["name"] for column in inspector.get_columns("watch_runs")}
+    if "pending_run_id" in watch_columns:
+        op.drop_constraint("fk_watches_pending_run", "watches", type_="foreignkey")
+        op.drop_column("watches", "pending_run_id")
     # Do not let the old agent treat an unlinked watch task as a direct request.
     op.execute("""
         UPDATE agent_tasks SET state = 'blocked', outcome = 'source_access_changed',
@@ -82,7 +85,8 @@ def downgrade():
     op.drop_constraint("ck_watch_runs_task", "watch_runs", type_="check")
     op.drop_constraint("uq_watch_runs_task_id", "watch_runs", type_="unique")
     op.drop_constraint("fk_watch_runs_task_id", "watch_runs", type_="foreignkey")
-    op.drop_column("watch_runs", "superseded")
+    if "superseded" in run_columns:
+        op.drop_column("watch_runs", "superseded")
     op.drop_column("watch_runs", "comparison")
     op.drop_column("watch_runs", "task_id")
     _replace_outcome_checks(_LEGACY_OUTCOMES)
@@ -98,3 +102,18 @@ def downgrade():
         "(outcome IS NULL AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL AND finished_at IS NULL) "
         "OR (outcome IS NOT NULL AND lease_token IS NULL AND lease_expires_at IS NULL AND finished_at IS NOT NULL)",
     )
+    if "weekly_retry_slot" in watch_columns:
+        op.execute("""
+            INSERT INTO watch_runs (watch_id, scheduled_for, attempts, lease_token, lease_expires_at)
+            SELECT id, weekly_retry_slot,
+                   CASE WHEN last_outcome IN ('failed', 'incomplete')
+                          AND next_due_at = last_checked_at + interval '1 minute' THEN 1 ELSE 2 END,
+                   md5('watch-retry:' || id), next_due_at
+            FROM watches
+            WHERE weekly_retry_slot IS NOT NULL AND revoked_at IS NULL
+        """)
+        op.execute("""
+            UPDATE watches SET next_due_at = weekly_retry_slot
+            WHERE weekly_retry_slot IS NOT NULL AND revoked_at IS NULL
+        """)
+        op.drop_column("watches", "weekly_retry_slot")

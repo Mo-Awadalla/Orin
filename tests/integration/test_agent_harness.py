@@ -877,6 +877,17 @@ def test_released_watch_schema_recovers_inflight_weekly_slot(agent_app, provider
         })
         db.session.commit()
         upgrade()
+        if retry_spent:
+            downgrade(revision="0010_agent_tasks")
+            restored = db.session.execute(text("""
+                SELECT w.next_due_at, r.scheduled_for, r.lease_expires_at, r.attempts
+                FROM watches w JOIN watch_runs r ON r.watch_id = w.id
+                WHERE w.id = :watch AND r.outcome IS NULL
+            """), {"watch": watch_id}).one()
+            expected_deadline = retry_at if retry_pending else slot
+            assert tuple(restored) == (slot, slot, expected_deadline, 1 if retry_pending else 2)
+            db.session.rollback()
+            upgrade()
 
     watches = client.get("/api/v1/watches", headers=owner).json["watches"]
     watch, = watches
@@ -1076,6 +1087,13 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_ded
         assert db.session.get(Watch, revoked_watch).last_outcome == ("baseline" if early_schema else "unchanged")
 
         db.session.rollback()
+        downgrade(revision="0011_watch_agent_tasks")
+        db.session.execute(text("ALTER TABLE watches DROP COLUMN weekly_retry_slot"))
+        if early_schema:
+            db.session.execute(text("ALTER TABLE watches DROP CONSTRAINT fk_watches_pending_run"))
+            db.session.execute(text("ALTER TABLE watches DROP COLUMN pending_run_id"))
+            db.session.execute(text("ALTER TABLE watch_runs DROP COLUMN superseded"))
+        db.session.commit()
         downgrade(revision="0010_agent_tasks")
         for task_id in (waiting_id, later_id):
             state, turns, result = db.session.execute(text(
