@@ -87,8 +87,11 @@ To roll back the shared-agent watch release:
    A weekly retry that has not queued an agent task keeps its slot and deadline.
    In Compose, run the downgrade with `docker compose run --rm app flask
    --app run.py db downgrade 0010_agent_tasks` before switching image tags.
-4. Restore the old `ORIN_WATCH_*` settings, then start the previous app and
-   worker images together.
+4. Restore the previous `ORIN_WATCH_*` settings. If you use Compose, restore
+   the previous `docker-compose.yml` too. The current file does not pass those
+   settings to the old `watch-worker`.
+5. Start the previous app and worker images together. If you ran the watch
+   worker with Compose, start it with the `watches` profile.
 
 Restoring a pre-upgrade backup instead discards every write since the backup.
 Neither option preserves reports or questions created by the newer watch worker.
