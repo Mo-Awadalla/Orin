@@ -84,6 +84,8 @@ To roll back the shared-agent watch release:
    with access to the production database. This deletes linked watch runs and
    clears their task results and questions. The old watch worker starts a new
    baseline and does not report changes that occurred before that check.
+   In Compose, run the downgrade with `docker compose run --rm app flask
+   --app run.py db downgrade 0010_agent_tasks` before switching image tags.
 4. Restore the old `ORIN_WATCH_*` settings, then start the previous app and
    worker images together.
 
@@ -108,7 +110,7 @@ endpoint before starting watch workers. Start the upgraded app and apply migrati
 Start the upgraded workers only after every API instance is on the new release:
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait app worker
 docker compose --profile watches up -d --build watch-worker agent-worker
 ```
 
@@ -145,7 +147,10 @@ To run on the clock even when no source changes, provide a weekly trigger such
 as `{"kind":"weekly","weekday":4,"time":"09:00","timezone":"America/New_York"}`.
 Monday is `0`. Friday is `4`. A weekly watch skips a local time that does not
 exist on a daylight-saving transition and runs once if the time repeats. If its
-sources are unavailable, it checks the same slot once more after one minute.
+sources are unreadable or the model evaluation fails, the same slot gets one
+retry after one minute. Both failures share that retry. A model retry uses the
+same task, rechecks source access and freshness, and stays within the task's
+model call budget.
 
 Read private results at `GET /api/v1/watches/<id>/runs`. A run with a `task_id`
 links to the normal agent task. Read its trace or answer its pending question

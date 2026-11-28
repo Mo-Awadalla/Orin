@@ -17,6 +17,7 @@ class Weekly(TypedDict):
 
 Trigger = OnChange | Weekly
 ON_CHANGE_INTERVAL = timedelta(seconds=5)
+FAILURE_DELAY = timedelta(minutes=1)
 
 
 def parse_trigger(value: object) -> Trigger:

@@ -120,7 +120,7 @@ def reconcile_watch_access(
 
 def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
     from ..watches.models import Outcome, Watch, WatchRun
-    from ..watches.schedule import next_due
+    from ..watches.schedule import FAILURE_DELAY, next_due
 
     watches = db.session.scalars(
         select(Watch).where(
@@ -133,7 +133,7 @@ def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
         watch.weekly_retry_slot = None
         watch.last_checked_at = now
         watch.last_outcome = Outcome.INCOMPLETE
-        watch.next_due_at = now + timedelta(minutes=1) if watch.trigger["kind"] == "on_change" else next_due(
+        watch.next_due_at = now + FAILURE_DELAY if watch.trigger["kind"] == "on_change" else next_due(
             watch.trigger, now,
         )
 
@@ -213,10 +213,25 @@ def renew_lease(task: AgentTask) -> None:
     task.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
 
 
+def retry_weekly_failure(scope: TaskScope) -> None:
+    task, watch = scope.task, scope.watch
+    if (
+        scope.run is None or watch is None or watch.trigger["kind"] != "weekly"
+        or task.weekly_retry_at is not None
+    ):
+        return
+    from ..watches.schedule import FAILURE_DELAY
+
+    task.weekly_retry_at = db.session.scalar(select(func.clock_timestamp())) + FAILURE_DELAY
+    task.release(State.QUEUED)
+
+
 def claim() -> Lease | None:
     with db.session.begin():
         task = db.session.scalar(select(AgentTask).where(or_(
-            AgentTask.state == State.QUEUED,
+            and_(AgentTask.state == State.QUEUED, or_(
+                AgentTask.weekly_retry_at.is_(None), AgentTask.weekly_retry_at <= func.clock_timestamp(),
+            )),
             and_(AgentTask.state == State.RUNNING, AgentTask.lease_expires_at <= func.clock_timestamp()),
         )).order_by(AgentTask.created_at, AgentTask.id).limit(1).with_for_update(skip_locked=True))
         if task is None:

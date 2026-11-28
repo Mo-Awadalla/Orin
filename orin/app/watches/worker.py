@@ -1,6 +1,5 @@
 import math
 import time
-from datetime import timedelta
 
 import click
 from flask.cli import AppGroup
@@ -12,10 +11,9 @@ from ..agent.models import AgentTask, State
 from ..agent.tasks import enqueue_task, reconcile_watch_access, scrub_owner_access
 from ..extensions import db
 from .models import Outcome, Watch, WatchRun
-from .schedule import next_due
+from .schedule import FAILURE_DELAY, next_due
 from .sources import Comparison, lock_authorized_sources, snapshot_versions
 
-FAILURE_DELAY = timedelta(minutes=1)
 watches_cli = AppGroup("watches")
 
 
@@ -23,6 +21,8 @@ def _queue_observation(
     watch: Watch, run: WatchRun, comparison: Comparison, versions: dict[str, str], source_revisions: dict[str, int],
 ) -> None:
     task = enqueue_task(watch.owner_id, watch.tenant_id, watch.instruction, versions)
+    if watch.weekly_retry_slot is not None:
+        task.weekly_retry_at = watch.next_due_at
     db.session.flush()
     run.outcome, run.task_id, run.comparison, run.source_revisions = (
         Outcome.OBSERVED, task.id, comparison, source_revisions,

@@ -97,6 +97,9 @@ def provider(monkeypatch):
             requests.append(messages)
             goal = next(message["content"] for message in messages if message["role"] == "user")
             results = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
+            if goal == "Retry the weekly filing report." and len(requests) == 1:
+                self.send_error(503)
+                return
             if goal == "Try a forged reference":
                 tool, args = "read_passage", {"ref": "a" * 64}
             elif goal == "Try quiet without evidence":
@@ -502,12 +505,37 @@ def test_observed_superseded_question_never_resumes_after_content_is_restored(st
 
 def test_watch_rejects_citation_to_generated_passage_label(standing_watch, provider):
     client, owner, _, _, create = standing_watch
+    requests, _, _ = provider
     observe = create("Cite a generated display label",
                      {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
-    with worker("watches"), worker():
+    with worker("watches"):
         task_id = observe()[1][0]["task_id"]
+    started = datetime.now(timezone.utc)
+    with worker():
+        wait_for_weekly_retry(client, owner, task_id, requests, after_requests=2)
+        make_weekly_retry_due(client, task_id, started)
         result = wait_for(client, owner, task_id, "failed")
+        time.sleep(0.25)
+    assert len(requests) == 4
     assert result["outcome"] == "invalid_tool_action" and result["result"] is None
+
+
+def test_weekly_watch_does_not_retry_model_after_source_retry(standing_watch, provider):
+    client, owner, doc, _, create = standing_watch
+    requests, _, _ = provider
+    observe = create("Retry the weekly filing report.", {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == doc).values(extracted_text=None))
+    with worker("watches"):
+        record, _ = observe()
+        assert record["last_outcome"] == "incomplete"
+        with client.application.app_context(), db.session.begin():
+            db.session.execute(update(Document).where(Document.id == doc).values(extracted_text=PASSAGE))
+        _, (run,) = observe()
+    with worker():
+        task = wait_for(client, owner, run["task_id"], "failed")
+    assert task["outcome"] == "provider_error"
+    assert len(requests) == 1
 
 
 def test_unchanged_watch_check_does_not_add_history(standing_watch):
@@ -575,6 +603,49 @@ def test_weekly_watch_recovers_the_same_slot_after_blank_ocr(standing_watch, pro
         report = wait_for(client, owner, run["task_id"], "completed")
     assert datetime.fromisoformat(run["scheduled_for"]) < checked
     assert report["result"]["citations"][0]["quote"] == PASSAGE
+
+
+def wait_for_weekly_retry(client, owner, task_id, requests, *, after_requests=0):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        result = client.get(f"{TASKS}/{task_id}", headers=owner).json
+        if len(requests) > after_requests and result["state"] != "running":
+            assert result["state"] == "queued", result
+            return
+        time.sleep(0.07)
+    pytest.fail("The failed weekly request did not return to the queue")
+
+
+def make_weekly_retry_due(client, task_id, started):
+    from orin.app.agent.models import AgentTask
+
+    minute = timedelta(minutes=1)
+    with client.application.app_context(), db.session.begin():
+        task = db.session.get(AgentTask, task_id)
+        assert started + minute <= task.weekly_retry_at <= datetime.now(timezone.utc) + minute
+        task.weekly_retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+
+def test_weekly_watch_retries_provider_failure_in_the_same_slot(standing_watch, provider):
+    client, owner, _, _, create = standing_watch
+    requests, _, _ = provider
+    observe = create("Retry the weekly filing report.", {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    with worker("watches"):
+        record, (first_run,) = observe()
+    task_id = first_run["task_id"]
+    started = datetime.now(timezone.utc)
+    with worker():
+        wait_for_weekly_retry(client, owner, task_id, requests)
+        time.sleep(0.25)
+        assert len(requests) == 1
+    make_weekly_retry_due(client, task_id, started)
+    with worker():
+        result = wait_for(client, owner, task_id, "completed")["result"]
+    assert result["citations"][0]["quote"] == PASSAGE
+    response = client.get(f"/api/v1/watches/{record['id']}/runs", headers=owner)
+    run, = response.json["runs"]
+    assert run["scheduled_for"] == first_run["scheduled_for"]
+    assert run["task_id"] == task_id and run["outcome"] == "report"
 
 
 def test_question_stays_stale_when_another_watch_observes_an_edit(standing_watch, provider):
@@ -766,6 +837,47 @@ def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
     request.join(timeout=5)
     assert not request.is_alive() and responses == [401]
 
+
+def test_released_watch_schema_recovers_inflight_weekly_slot(agent_app):
+    from flask_migrate import downgrade
+    from sqlalchemy import text
+
+    client, owner, _, doc, _ = agent_app
+    slot = datetime.now(timezone.utc) - timedelta(minutes=1)
+    trigger = {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"}
+    with client.application.app_context():
+        downgrade(revision="0010_agent_tasks")
+        watch_id = db.session.execute(text("""
+            INSERT INTO watches (
+                owner_id, tenant_id, instruction, source_document_ids, trigger, created_at, next_due_at
+            )
+            SELECT id, tenant_id, 'Recover the weekly report', json_build_array(:doc), CAST(:trigger AS json),
+                   now() - interval '7 days', now() + interval '7 days'
+            FROM users WHERE email = 'owner@example.test' RETURNING id
+        """), {"doc": doc, "trigger": json.dumps(trigger)}).scalar_one()
+        db.session.execute(text("""
+            INSERT INTO watch_runs (watch_id, scheduled_for, attempts, lease_token, lease_expires_at)
+            VALUES (:watch, :slot, 1, 'old-worker-lease', now() + interval '1 minute')
+        """), {"watch": watch_id, "slot": slot})
+        db.session.commit()
+        upgrade()
+
+    with worker("watches"):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            response = client.get(f"/api/v1/watches/{watch_id}/runs", headers=owner)
+            assert response.status_code == 200
+            if history := response.json["runs"]:
+                break
+            time.sleep(0.07)
+        else:
+            pytest.fail("The scheduler did not recover the legacy slot")
+
+    run, = history
+    assert datetime.fromisoformat(run["scheduled_for"]) == slot
+    assert run["outcome"] == "observed" and run["task_id"]
+
+
 @pytest.mark.parametrize("early_schema", [False, True])
 def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_dedup(agent_app, early_schema):
     from flask_migrate import downgrade, upgrade
@@ -888,7 +1000,7 @@ def test_revision_migration_invalidates_old_freshness_and_preserves_terminal_ded
                                {"run": revoked_run_id, "watch": revoked_watch})
         db.session.commit()
 
-        upgrade(revision="0012_watch_source_revisions")
+        upgrade()
         legacy = db.session.get(WatchRun, legacy_run_id)
         waiting_run = db.session.get(WatchRun, waiting_run_id)
         failed_run = db.session.get(WatchRun, failed_run_id)

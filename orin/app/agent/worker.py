@@ -20,14 +20,13 @@ from .protocol import (
     render_tool,
 )
 from .provider import Provider, ProviderError
-from .tasks import Lease, claim, lock_claim, renew_lease, verified_evidence
+from .tasks import Lease, claim, lock_claim, renew_lease, retry_weekly_failure, verified_evidence
 
 
 @dataclass(frozen=True)
 class Admission:
     step: int
     payload: bytes
-
 
 
 def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
@@ -194,6 +193,11 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
             _reject(task, step, "model", action)
         else:
             _apply(task, step, evidence, action)
+        if (
+            task.state == State.FAILED and step < MAX_MODEL_CALLS
+            and task.outcome in ("provider_error", "invalid_model_response", "invalid_tool_action")
+        ):
+            retry_weekly_failure(scope)
         if (
             task.state == State.COMPLETED and scope.watch is not None and scope.run is not None
             and scope.watch.pending_run_id == scope.run.id

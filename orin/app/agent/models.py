@@ -42,6 +42,7 @@ class AgentTask(db.Model):
     model_calls = db.Column(db.Integer, nullable=False, default=0)
     lease_token = db.Column(db.String(32))
     lease_expires_at = db.Column(db.DateTime(timezone=True))
+    weekly_retry_at = db.Column(db.DateTime(timezone=True))
     turns = db.Column(db.JSON, nullable=False, default=list)
     steps = db.Column(db.JSON, nullable=False, default=list)
     result = db.Column(db.JSON)
