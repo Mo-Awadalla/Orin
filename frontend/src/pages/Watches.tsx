@@ -1,0 +1,323 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router";
+import { useAuth } from "../auth/AuthContext";
+import PageMeta from "../components/common/PageMeta";
+import Button from "../components/ui/button/Button";
+import {
+  ApiError, createWatch, listDocuments, listWatches, revokeWatch,
+  type Document, type Watch, type WatchTrigger,
+} from "../services/api";
+
+const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const sourceLimit = 16;
+const fieldClass = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus-visible:outline-2 focus-visible:outline-brand-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white";
+const panelClass = "min-w-0 rounded-xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]";
+const muted = "text-sm text-gray-600 dark:text-gray-400";
+const secondary = "rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-brand-500 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-white/5";
+const outcomes: Record<string, string> = {
+  baseline: "Starting point recorded", unchanged: "No change detected", observed: "Change or scheduled check queued",
+  quiet: "Nothing to report", report: "Report available", question: "Question for you",
+  incomplete: "Incomplete coverage", failed: "Check failed",
+};
+
+type Review = {
+  instruction: string;
+  sources: readonly Document[];
+  trigger: WatchTrigger;
+};
+
+type Setup =
+  | { state: "edit" }
+  | { state: "review" | "saving" | "uncertain"; review: Review };
+
+function timing(trigger: WatchTrigger) {
+  return trigger.kind === "on_change" ? "When a selected source changes"
+    : `Every ${weekdays[trigger.weekday]} at ${trigger.time} (${trigger.timezone})`;
+}
+
+function message(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}
+
+function WatchSetup({ token, onChange }: { token: string; onChange: () => Promise<void> }) {
+  const [instruction, setInstruction] = useState("");
+  const [selected, setSelected] = useState<Document[]>([]);
+  const [kind, setKind] = useState<WatchTrigger["kind"]>("on_change");
+  const [weekday, setWeekday] = useState(0);
+  const [time, setTime] = useState("");
+  const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  const [setup, setSetup] = useState<Setup>({ state: "edit" });
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [documents, setDocuments] = useState<Document[]>([]);
+  const [pages, setPages] = useState(0);
+  const [sourceError, setSourceError] = useState("");
+  const [loadingSources, setLoadingSources] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingSources(true);
+    setSourceError("");
+    listDocuments({ page, per_page: 10, status: "completed", search: search.trim() || undefined }, token)
+      .then((response) => {
+        if (!active) return;
+        if (page > Math.max(1, response.pages)) {
+          setPage(Math.max(1, response.pages));
+          return;
+        }
+        setDocuments(response.documents.filter((doc) => doc.scan_status === "clean"));
+        setPages(response.pages);
+      })
+      .catch((error: unknown) => { if (active) setSourceError(message(error, "Unable to load documents.")); })
+      .finally(() => { if (active) setLoadingSources(false); });
+    return () => { active = false; };
+  }, [page, search, token]);
+
+  function review(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setNotice("");
+    setError("");
+    if (!instruction.trim() || !selected.length) {
+      setError("Enter an instruction and select at least one source.");
+      return;
+    }
+    if (kind === "weekly") {
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: zone.trim() });
+      } catch {
+        setError("Enter a valid time zone, such as America/New_York or UTC.");
+        return;
+      }
+    }
+    setSetup({ state: "review", review: {
+      instruction: instruction.trim(), sources: selected,
+      trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: zone.trim() },
+    } });
+  }
+
+  async function confirm() {
+    if (setup.state !== "review") return;
+    const { review } = setup;
+    setError("");
+    setSetup({ state: "saving", review });
+    try {
+      await createWatch(token, {
+        instruction: review.instruction, source_document_ids: review.sources.map(({ id }) => id),
+        trigger: review.trigger,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500) {
+        setSetup({ state: "review", review });
+        setError(error.message);
+      } else {
+        setSetup({ state: "uncertain", review });
+        setError("Orin could not confirm whether this watch started. Check Your watches before creating it again.");
+        await onChange();
+      }
+      return;
+    }
+    setInstruction("");
+    setSelected([]);
+    setSetup({ state: "edit" });
+    setNotice("Watch started.");
+    await onChange();
+  }
+
+  return (
+    <section className={panelClass} aria-labelledby="watch-setup-title">
+      <h2 id="watch-setup-title" className="text-lg font-semibold">New watch</h2>
+      {error && <p role="alert" className="mt-3 text-sm text-error-700 dark:text-error-300">{error}</p>}
+      {notice && <p role="status" className={`mt-3 ${muted}`}>{notice}</p>}
+      {setup.state === "edit" ? (
+        <form onSubmit={review} className="mt-4 flex flex-col gap-5">
+          <label className="grid gap-1.5 text-sm font-medium">
+            What should Orin watch for?
+            <textarea className={fieldClass} rows={3} required maxLength={2000} value={instruction}
+              onChange={(e) => setInstruction(e.target.value)} placeholder="Tell me when a decision changes." />
+          </label>
+          <fieldset className="min-w-0 space-y-2">
+            <legend className="text-sm font-medium">Source documents</legend>
+            <p className={muted}>Choose up to {sourceLimit} documents. Orin checks only the sources you select.</p>
+            <label className="sr-only" htmlFor="watch-source-search">Search source documents</label>
+            <input id="watch-source-search" className={fieldClass} type="search" placeholder="Search documents"
+              value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+            {loadingSources ? <p role="status" className={muted}>Loading documents…</p>
+              : sourceError ? <p role="alert" className={muted}>{sourceError}</p>
+              : documents.length === 0 ? <p className={muted}>No processed, scan-clean documents on this page.</p>
+              : <ul className="divide-y divide-gray-200 dark:divide-gray-800">
+                {documents.map((doc) => {
+                  const checked = selected.some(({ id }) => id === doc.id);
+                  return <li key={doc.id}>
+                    <label className="flex cursor-pointer items-start gap-2 py-2 text-sm">
+                      <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-brand-600" checked={checked}
+                        disabled={!checked && selected.length >= sourceLimit}
+                        onChange={() => setSelected((previous) => checked
+                          ? previous.filter(({ id }) => id !== doc.id) : [...previous, doc])} />
+                      <span className="min-w-0 wrap-anywhere">{doc.original_name} <span className={muted}>#{doc.id}</span></span>
+                    </label>
+                  </li>;
+                })}
+              </ul>}
+            {!loadingSources && !sourceError && pages > 1 && <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={secondary} disabled={page === 1} onClick={() => setPage(page - 1)}>Previous page</button>
+              <span className={muted}>Page {page} of {pages}</span>
+              <button type="button" className={secondary} disabled={page >= pages} onClick={() => setPage(page + 1)}>Next page</button>
+            </div>}
+            <div className="border-t border-gray-200 pt-2 dark:border-gray-800">
+              <p className={muted}>{selected.length} of {sourceLimit} selected</p>
+              <ul className="mt-1 space-y-1">
+                {selected.map((doc) => <li key={doc.id} className="flex items-start justify-between gap-3 text-sm">
+                  <span className="min-w-0 wrap-anywhere">{doc.original_name} #{doc.id}</span>
+                  <button type="button" className={`${secondary} shrink-0`} aria-label={`Remove ${doc.original_name} #${doc.id}`}
+                    onClick={() => setSelected((previous) => previous.filter(({ id }) => id !== doc.id))}>Remove</button>
+                </li>)}
+              </ul>
+            </div>
+          </fieldset>
+          <label className="grid gap-1.5 text-sm font-medium">
+            When should Orin check?
+            <select className={fieldClass} value={kind} onChange={(e) => setKind(e.target.value === "weekly" ? "weekly" : "on_change")}>
+              <option value="on_change">When a selected source changes</option>
+              <option value="weekly">Every week</option>
+            </select>
+          </label>
+          {kind === "weekly" && <div className="grid gap-3 sm:grid-cols-3">
+            <label className="grid gap-1.5 text-sm font-medium">Weekday
+              <select className={fieldClass} value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+                {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1.5 text-sm font-medium">Local time
+              <input className={fieldClass} type="time" required value={time} onChange={(e) => setTime(e.target.value)} />
+            </label>
+            <label className="grid gap-1.5 text-sm font-medium">Time zone
+              <input className={fieldClass} required value={zone} onChange={(e) => setZone(e.target.value)} />
+            </label>
+          </div>}
+          <div><Button size="sm">Review watch</Button></div>
+        </form>
+      ) : (
+        <div className="mt-4 space-y-4">
+          <h3 className="text-base font-semibold">Review watch authority</h3>
+          <dl className="space-y-3 text-sm">
+            <div><dt className="font-medium">Instruction</dt><dd className="mt-1 whitespace-pre-wrap wrap-anywhere">{setup.review.instruction}</dd></div>
+            <div><dt className="font-medium">Sources</dt><dd className="mt-1"><ul className="list-disc space-y-1 pl-5">
+              {setup.review.sources.map((doc) => <li key={doc.id} className="wrap-anywhere">{doc.original_name} #{doc.id}</li>)}
+            </ul></dd></div>
+            <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(setup.review.trigger)}</dd></div>
+            <div><dt className="font-medium">Allowed responses</dt><dd className="mt-1">Report a finding, ask you a question, or stay quiet. No edits or external messages.</dd></div>
+            <div><dt className="font-medium">Recipient</dt><dd className="mt-1">Only you, in Orin.</dd></div>
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={setup.state === "saving"} onClick={() => {
+              if (setup.state === "uncertain") {
+                setInstruction("");
+                setSelected([]);
+              }
+              setSetup({ state: "edit" });
+              setError("");
+            }}>{setup.state === "uncertain" ? "Close review" : "Edit watch"}</Button>
+            {setup.state !== "uncertain" && <Button size="sm" disabled={setup.state === "saving"} onClick={confirm}>
+              {setup.state === "saving" ? "Starting…" : "Confirm and start watch"}
+            </Button>}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WatchList({ token }: { token: string }) {
+  const [watches, setWatches] = useState<Watch[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const latestRequest = useRef(0);
+  const [revoking, setRevoking] = useState<number | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
+  const refresh = useCallback(async () => {
+    const request = ++latestRequest.current;
+    setError("");
+    setLoading(true);
+    try {
+      const { watches } = await listWatches(token);
+      if (request === latestRequest.current) setWatches(watches);
+    } catch (error) {
+      if (request !== latestRequest.current) return;
+      setWatches([]);
+      setError(message(error, "Unable to load watches."));
+    } finally {
+      if (request === latestRequest.current) setLoading(false);
+    }
+  }, [token]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  async function revoke(id: number) {
+    setNotice("");
+    setRevoking(id);
+    try {
+      await revokeWatch(token, id);
+    } catch {
+      setNotice("Orin could not confirm revocation. Check the refreshed status before trying again.");
+    } finally {
+      setConfirmRevoke(null);
+      await refresh();
+      setRevoking(null);
+    }
+  }
+
+  return (
+    <div className="grid items-start gap-5 xl:grid-cols-2">
+      <WatchSetup token={token} onChange={refresh} />
+      <section className={panelClass} aria-labelledby="watch-list-title">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="watch-list-title" className="text-lg font-semibold">Your watches</h2>
+          <button type="button" className={secondary} disabled={loading || revoking !== null} onClick={refresh}>Refresh</button>
+        </div>
+        {error && <p role="alert" className="mt-3 text-sm text-error-700 dark:text-error-300">{error}</p>}
+        {notice && <p role="status" className={`mt-3 ${muted}`}>{notice}</p>}
+        {loading ? <p role="status" className={`mt-4 ${muted}`}>Loading watches…</p>
+          : !error && watches.length === 0 ? <p className={`mt-4 ${muted}`}>No watches yet. Review a new watch to get started.</p>
+          : <ul className="mt-3 divide-y divide-gray-200 dark:divide-gray-800">
+            {watches.map((watch) => <li key={watch.id} className="space-y-2 py-4">
+              <p className="text-sm font-semibold whitespace-pre-wrap wrap-anywhere">{watch.instruction}</p>
+              <p className={muted}>{timing(watch.trigger)}</p>
+              <p className={`${muted} wrap-anywhere`}>Source IDs {watch.source_document_ids.map((id) => `#${id}`).join(", ")}</p>
+              {watch.revoked_at ? <p className={muted}>Revoked</p> : <>
+                <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
+                {watch.last_checked_at && <p className={muted}>Last checked <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
+                <p className={muted}>Next check <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time></p>
+                {confirmRevoke === watch.id ? <div className="space-y-2">
+                  <p className={muted}>Revoking stops future checks and removes access to previous results.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className={secondary} disabled={revoking !== null} onClick={() => setConfirmRevoke(null)}>Keep watch</button>
+                    <button type="button" className={secondary} disabled={revoking !== null} onClick={() => revoke(watch.id)}>
+                      {revoking === watch.id ? "Revoking…" : "Confirm revocation"}
+                    </button>
+                  </div>
+                </div> : <button type="button" className={secondary} disabled={revoking !== null} onClick={() => setConfirmRevoke(watch.id)}>Revoke watch</button>}
+              </>}
+            </li>)}
+          </ul>}
+      </section>
+    </div>
+  );
+}
+
+export default function Watches() {
+  const { user, token, loading } = useAuth();
+  return (
+    <div className="space-y-5 text-gray-900 dark:text-white/90">
+      <PageMeta title="Watches | Orin" description="Set up and manage your private standing watches." />
+      <header className="space-y-1">
+        <h1 className="text-2xl font-semibold">Watches</h1>
+        <p className={muted}>Give Orin a standing instruction to check selected documents after you leave.</p>
+      </header>
+      {loading ? <p role="status" className={muted}>Checking your account…</p>
+        : user && token ? <WatchList key={`${user.tenant_id}/${user.id}`} token={token} />
+        : <Link className="text-sm font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400" to="/login">Sign in to manage watches</Link>}
+    </div>
+  );
+}

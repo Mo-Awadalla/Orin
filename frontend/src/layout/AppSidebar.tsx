@@ -10,6 +10,7 @@ import {
   TaskIcon,
   UserIcon,
   GroupIcon,
+  TimeIcon,
 } from "../icons";
 import { useSidebar } from "../context/SidebarContext";
 import { useAuth } from "../auth/AuthContext";
@@ -43,24 +44,31 @@ const navItems: NavItem[] = [
     name: "Review Queue",
     path: "/documents/review-queue",
   },
+  {
+    icon: <TimeIcon />,
+    name: "Watches",
+    path: "/watches",
+  },
 ];
 
 const AppSidebar: React.FC = () => {
   const { isExpanded, isMobileOpen, isHovered, setIsHovered } = useSidebar();
   const { logout, user } = useAuth();
   const location = useLocation();
+  const role = user?.role;
   const visibleNavItems = useMemo<NavItem[]>(() => {
-    const roleItems = user?.role === "user"
-      ? navItems.filter((item) => item.path !== "/documents/review-queue")
-      : navItems;
-    return user?.role === "admin"
+    const roleItems = navItems.filter(({ path }) => {
+      if (path === "/watches") return role !== undefined;
+      return role !== "user" || path !== "/documents/review-queue";
+    });
+    return role === "admin"
       ? [
         ...roleItems,
         { icon: <UserIcon />, name: "Tenant", path: "/admin/tenant" },
         { icon: <GroupIcon />, name: "Users", path: "/admin/users" },
       ]
       : roleItems;
-  }, [user?.role]);
+  }, [role]);
 
   const [openSubmenu, setOpenSubmenu] = useState<{
     type: "main" | "others";

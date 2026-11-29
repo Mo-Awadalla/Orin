@@ -1,4 +1,5 @@
 const BASE_URL = "/api/v1";
+export const authTokenStorageKey = "orin_token";
 
 export class ApiError extends Error {
   status: number;
@@ -11,11 +12,10 @@ export class ApiError extends Error {
 }
 
 export function getAuthToken(): string {
-  return localStorage.getItem("orin_token") || "";
+  return localStorage.getItem(authTokenStorageKey) || "";
 }
 
-function authHeaders(): HeadersInit {
-  const token = getAuthToken();
+function authHeaders(token = getAuthToken()): HeadersInit {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -189,16 +189,16 @@ export async function login(email: string, password: string) {
     body: JSON.stringify({ email, password }),
   });
   const data = await handleResponse<{ token: string; user: CurrentUser }>(response);
-  localStorage.setItem("orin_token", data.token);
+  localStorage.setItem(authTokenStorageKey, data.token);
   return data;
 }
 
 export function logout() {
-  localStorage.removeItem("orin_token");
+  localStorage.removeItem(authTokenStorageKey);
 }
 
-export async function getCurrentUser(): Promise<CurrentUserResponse> {
-  const response = await fetch(`${BASE_URL}/auth/me`, { headers: authHeaders() });
+export async function getCurrentUser(token?: string): Promise<CurrentUserResponse> {
+  const response = await fetch(`${BASE_URL}/auth/me`, { headers: authHeaders(token) });
   return handleResponse<CurrentUserResponse>(response);
 }
 
@@ -267,7 +267,7 @@ export async function listDocuments(params?: {
   type?: string;
   vendor?: string;
   search?: string;
-}): Promise<DocumentListResponse> {
+}, token?: string): Promise<DocumentListResponse> {
   const searchParams = new URLSearchParams();
   if (params?.page) searchParams.set("page", String(params.page));
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
@@ -276,7 +276,7 @@ export async function listDocuments(params?: {
   if (params?.vendor) searchParams.set("vendor", params.vendor);
   if (params?.search) searchParams.set("search", params.search);
 
-  const response = await fetch(`${BASE_URL}/documents?${searchParams}`, { headers: authHeaders() });
+  const response = await fetch(`${BASE_URL}/documents?${searchParams}`, { headers: authHeaders(token) });
   return handleResponse<DocumentListResponse>(response);
 }
 
@@ -382,4 +382,41 @@ export async function getReviewQueue(params?: { page?: number; per_page?: number
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
   const response = await fetch(`${BASE_URL}/documents/review-queue?${searchParams}`, { headers: authHeaders() });
   return handleResponse<DocumentListResponse>(response);
+}
+
+export type WatchTrigger =
+  | { kind: "on_change" }
+  | { kind: "weekly"; weekday: number; time: string; timezone: string };
+
+export interface WatchDefinition {
+  instruction: string;
+  source_document_ids: number[];
+  trigger: WatchTrigger;
+}
+
+export interface Watch extends WatchDefinition {
+  id: number;
+  next_due_at: string;
+  last_checked_at: string | null;
+  last_outcome: string | null;
+  revoked_at: string | null;
+}
+
+export async function listWatches(token: string): Promise<{ watches: Watch[] }> {
+  const response = await fetch(`${BASE_URL}/watches`, { headers: authHeaders(token) });
+  return handleResponse<{ watches: Watch[] }>(response);
+}
+
+export async function createWatch(token: string, definition: WatchDefinition): Promise<{ id: number }> {
+  const response = await fetch(`${BASE_URL}/watches`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ ...definition, confirmed: true }),
+  });
+  return handleResponse<{ id: number }>(response);
+}
+
+export async function revokeWatch(token: string, id: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/watches/${id}/revoke`, { method: "POST", headers: authHeaders(token) });
+  if (!response.ok) await handleResponse(response);
 }
