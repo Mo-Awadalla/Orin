@@ -31,7 +31,7 @@ def _queue_observation(
     db.session.flush()
 
 
-def _observe_watch(watch: Watch) -> bool:
+def _observe_watch(watch: Watch) -> None:
     sources = lock_authorized_sources(watch.tenant_id, watch.source_document_ids)
     reconcile_watch_access(watch, sources)
     snapshot = sources.snapshot if sources is not None else None
@@ -85,7 +85,6 @@ def _observe_watch(watch: Watch) -> bool:
         observed_at + FAILURE_DELAY if snapshot is None and (change or retry_weekly)
         else next_due(watch.trigger, observed_at)
     )
-    return True
 
 
 def _work_once() -> bool:
@@ -127,7 +126,8 @@ def _work_once() -> bool:
             if watch is None:
                 cursor = (scheduled_for, watch_id)
                 continue
-            return _observe_watch(watch)
+            _observe_watch(watch)
+            return True
 
 
 @watches_cli.command("work")

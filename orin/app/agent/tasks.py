@@ -154,7 +154,7 @@ def block_task(scope: TaskScope, reason: BlockReason = BlockReason.ACCESS_CHANGE
         scope.run.comparison = None
 
 
-def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) -> Evidence | None:
+def verified_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) -> Evidence | None:
     """Require the caller to hold the active owner's row lock."""
     task, run, watch = scope.task, scope.run, scope.watch
     if task.state == State.BLOCKED:
@@ -196,12 +196,8 @@ def _check_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) 
     return None
 
 
-def verified_evidence(scope: TaskScope) -> Evidence | None:
-    return _check_evidence(scope)
-
-
 def task_view(scope: TaskScope, sources: AuthorizedSources | None = None) -> dict:
-    _check_evidence(scope, sources)
+    verified_evidence(scope, sources)
     view = scope.task.view()
     if scope.run is not None:
         view["superseded"] = scope.run.superseded and scope.task.outcome != BlockReason.ACCESS_CHANGED
