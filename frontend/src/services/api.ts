@@ -420,3 +420,42 @@ export async function revokeWatch(token: string, id: number): Promise<void> {
   const response = await fetch(`${BASE_URL}/watches/${id}/revoke`, { method: "POST", headers: authHeaders(token) });
   if (!response.ok) await handleResponse(response);
 }
+
+export interface WatchCitation {
+  ref: string;
+  quote: string;
+  document_id: number;
+  name?: string;
+  version?: "before" | "after";
+}
+
+export interface WatchQuestion {
+  id: string;
+  text: string;
+}
+
+export interface WatchRun {
+  id: number;
+  scheduled_for: string;
+  outcome: string;
+  report: string | null;
+  citations: WatchCitation[];
+  task_id: string | null;
+  state: "queued" | "running" | "waiting" | "completed" | "blocked" | "failed" | null;
+  superseded: boolean;
+  question: WatchQuestion | null;
+}
+
+export async function listWatchRuns(token: string, watchId: number, signal: AbortSignal): Promise<{ runs: WatchRun[] }> {
+  const response = await fetch(`${BASE_URL}/watches/${watchId}/runs`, { headers: authHeaders(token), signal });
+  return handleResponse<{ runs: WatchRun[] }>(response);
+}
+
+export async function answerWatchQuestion(token: string, taskId: string, questionId: string, answer: string): Promise<void> {
+  const response = await fetch(`${BASE_URL}/agent/tasks/${taskId}/answer`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ question_id: questionId, answer }),
+  });
+  if (!response.ok) await handleResponse(response);
+}

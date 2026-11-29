@@ -3,8 +3,9 @@ import { Link } from "react-router";
 import { useAuth } from "../auth/AuthContext";
 import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
+import WatchHistory, { type AnswerAttempt } from "./WatchHistory";
 import {
-  ApiError, createWatch, listDocuments, listWatches, revokeWatch,
+  ApiError, answerWatchQuestion, createWatch, listDocuments, listWatches, revokeWatch,
   type Document, type Watch, type WatchTrigger,
 } from "../services/api";
 
@@ -237,6 +238,8 @@ function WatchList({ token }: { token: string }) {
   const latestRequest = useRef(0);
   const [revoking, setRevoking] = useState<number | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
+  const [openHistory, setOpenHistory] = useState<number | null>(null);
+  const [answerAttempt, setAnswerAttempt] = useState<AnswerAttempt | null>(null);
   const refresh = useCallback(async () => {
     const request = ++latestRequest.current;
     setError("");
@@ -257,6 +260,7 @@ function WatchList({ token }: { token: string }) {
   async function revoke(id: number) {
     setNotice("");
     setRevoking(id);
+    setOpenHistory((open) => open === id ? null : open);
     try {
       await revokeWatch(token, id);
     } catch {
@@ -266,6 +270,22 @@ function WatchList({ token }: { token: string }) {
       await refresh();
       setRevoking(null);
     }
+  }
+
+  async function answer(watchId: number, taskId: string, questionId: string, value: string) {
+    if (answerAttempt?.state === "sending") return;
+    const scope = { watchId, questionId };
+    setAnswerAttempt({ ...scope, state: "sending" });
+    let text: string;
+    try {
+      await answerWatchQuestion(token, taskId, questionId, value);
+      text = "Answer accepted. Orin will resume the check.";
+    } catch (error) {
+      text = error instanceof ApiError && error.status === 409
+        ? "This question is no longer pending. Your answer was not used."
+        : "Orin could not confirm the answer. Check the refreshed history before trying again.";
+    }
+    setAnswerAttempt({ ...scope, state: "settled", message: text });
   }
 
   return (
@@ -289,6 +309,14 @@ function WatchList({ token }: { token: string }) {
                 <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
                 {watch.last_checked_at && <p className={muted}>Last checked <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
                 <p className={muted}>Next check <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time></p>
+                <button type="button" className={secondary} disabled={revoking === watch.id}
+                  aria-expanded={openHistory === watch.id} aria-controls={openHistory === watch.id ? `watch-history-${watch.id}` : undefined}
+                  onClick={() => setOpenHistory((open) => open === watch.id ? null : watch.id)}>
+                  {openHistory === watch.id ? "Hide runs" : "View runs"}
+                </button>
+                {openHistory === watch.id && revoking !== watch.id && <WatchHistory token={token} watchId={watch.id} outcomes={outcomes}
+                  attempt={answerAttempt?.watchId === watch.id ? answerAttempt : null} sending={answerAttempt?.state === "sending"}
+                  onAnswer={(taskId, questionId, value) => void answer(watch.id, taskId, questionId, value)} />}
                 {confirmRevoke === watch.id ? <div className="space-y-2">
                   <p className={muted}>Revoking stops future checks and removes access to previous results.</p>
                   <div className="flex flex-wrap gap-2">
