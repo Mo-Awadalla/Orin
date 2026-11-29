@@ -22,6 +22,7 @@ const outcomes: Record<string, string> = {
 };
 
 type Review = {
+  key: string;
   instruction: string;
   sources: readonly Document[];
   trigger: WatchTrigger;
@@ -56,6 +57,16 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   const [pages, setPages] = useState(0);
   const [sourceError, setSourceError] = useState("");
   const [loadingSources, setLoadingSources] = useState(true);
+  const instructionInput = useRef<HTMLTextAreaElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const previousStage = useRef(setup.state);
+
+  useEffect(() => {
+    const previous = previousStage.current;
+    previousStage.current = setup.state;
+    if (setup.state === "edit" && previous !== "edit") instructionInput.current?.focus();
+    if (setup.state === "review" && previous === "edit") reviewHeading.current?.focus();
+  }, [setup.state]);
 
   useEffect(() => {
     let active = true;
@@ -92,29 +103,36 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
         return;
       }
     }
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const key = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     setSetup({ state: "review", review: {
+      key,
       instruction: instruction.trim(), sources: selected,
       trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: zone.trim() },
     } });
   }
 
   async function confirm() {
-    if (setup.state !== "review") return;
+    if (setup.state !== "review" && setup.state !== "uncertain") return;
     const { review } = setup;
     setError("");
     setSetup({ state: "saving", review });
+    let existed: boolean;
     try {
-      await createWatch(token, {
+      ({ existed } = await createWatch(token, review.key, {
         instruction: review.instruction, source_document_ids: review.sources.map(({ id }) => id),
         trigger: review.trigger,
-      });
+      }));
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
         setSetup({ state: "review", review });
         setError(error.message);
       } else {
         setSetup({ state: "uncertain", review });
-        setError("Orin could not confirm whether this watch started. Check Your watches before creating it again.");
+        setError("Orin could not confirm whether this watch started. Retry here without creating another watch. If you leave, check Your watches before starting again.");
         await onChange();
       }
       return;
@@ -122,7 +140,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     setInstruction("");
     setSelected([]);
     setSetup({ state: "edit" });
-    setNotice("Watch started.");
+    setNotice(existed ? "This watch was already confirmed. Check its current status." : "Watch started.");
     await onChange();
   }
 
@@ -135,7 +153,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
         <form onSubmit={review} className="mt-4 flex flex-col gap-5">
           <label className="grid gap-1.5 text-sm font-medium">
             What should Orin watch for?
-            <textarea className={fieldClass} rows={3} required maxLength={2000} value={instruction}
+            <textarea ref={instructionInput} className={fieldClass} rows={3} required maxLength={2000} value={instruction}
               onChange={(e) => setInstruction(e.target.value)} placeholder="Tell me when a decision changes." />
           </label>
           <fieldset className="min-w-0 space-y-2">
@@ -201,7 +219,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
         </form>
       ) : (
         <div className="mt-4 space-y-4">
-          <h3 className="text-base font-semibold">Review watch authority</h3>
+          <h3 ref={reviewHeading} tabIndex={-1} className="text-base font-semibold">Review watch authority</h3>
           <dl className="space-y-3 text-sm">
             <div><dt className="font-medium">Instruction</dt><dd className="mt-1 whitespace-pre-wrap wrap-anywhere">{setup.review.instruction}</dd></div>
             <div><dt className="font-medium">Sources</dt><dd className="mt-1"><ul className="list-disc space-y-1 pl-5">
@@ -220,9 +238,9 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               setSetup({ state: "edit" });
               setError("");
             }}>{setup.state === "uncertain" ? "Close review" : "Edit watch"}</Button>
-            {setup.state !== "uncertain" && <Button size="sm" disabled={setup.state === "saving"} onClick={confirm}>
-              {setup.state === "saving" ? "Starting…" : "Confirm and start watch"}
-            </Button>}
+            <Button size="sm" disabled={setup.state === "saving"} onClick={confirm}>
+              {setup.state === "saving" ? "Starting…" : setup.state === "uncertain" ? "Retry confirmation" : "Confirm and start watch"}
+            </Button>
           </div>
         </div>
       )}

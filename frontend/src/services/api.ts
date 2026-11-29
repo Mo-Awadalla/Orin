@@ -407,13 +407,14 @@ export async function listWatches(token: string): Promise<{ watches: Watch[] }> 
   return handleResponse<{ watches: Watch[] }>(response);
 }
 
-export async function createWatch(token: string, definition: WatchDefinition): Promise<{ id: number }> {
+export async function createWatch(token: string, key: string, definition: WatchDefinition): Promise<{ existed: boolean }> {
   const response = await fetch(`${BASE_URL}/watches`, {
     method: "POST",
-    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    headers: { ...authHeaders(token), "Content-Type": "application/json", "Idempotency-Key": key },
     body: JSON.stringify({ ...definition, confirmed: true }),
   });
-  return handleResponse<{ id: number }>(response);
+  await handleResponse<{ id: number }>(response);
+  return { existed: response.status === 200 };
 }
 
 export async function revokeWatch(token: string, id: number): Promise<void> {

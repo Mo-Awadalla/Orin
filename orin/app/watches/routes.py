@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
+from uuid import UUID
 
 from flask import Blueprint, jsonify, request
 from sqlalchemy import select
 
-from ..agent.evidence import lock_owner
+from ..agent.evidence import lock_owner, lock_owner_state
 from ..agent.models import State
 from ..agent.tasks import TaskScope, lock_watch_tasks, reconcile_watch_access, scrub_watch, task_view
 from ..auth import authenticate_request, current_user
@@ -65,16 +66,26 @@ def _not_found():
 def create_watch():
     try:
         instruction, ids, trigger = _parse_definition(request.get_json(silent=True))
+        key = request.headers.get("Idempotency-Key")
+        if key is not None and str(UUID(key)) != key:
+            raise ValueError("Idempotency-Key must be a canonical UUID.")
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     user = current_user()
-    if not lock_owner(user.id, user.tenant_id):
+    if lock_owner_state(user.id, user.tenant_id, exclusive=key is not None) is not True:
         return jsonify({"error": "Unauthorized"}), 401
+    if key is not None:
+        existing = db.session.scalar(_owned_watches().where(Watch.confirmation_key == key))
+        if existing is not None:
+            if (existing.instruction, existing.source_document_ids, existing.trigger) != (instruction, ids, trigger):
+                return jsonify({"error": "This confirmation is bound to a different watch definition."}), 409
+            return jsonify({"id": existing.id}), 200
     if not sources_are_authorized(user.tenant_id, ids):
         return jsonify({"error": "Source document not found"}), 404
     now = datetime.now(timezone.utc)
     watch = Watch(
         owner_id=user.id, tenant_id=user.tenant_id, instruction=instruction, source_document_ids=ids,
+        confirmation_key=key,
         trigger=trigger, created_at=now, next_due_at=next_due(trigger, now, first=True),
     )
     db.session.add(watch)

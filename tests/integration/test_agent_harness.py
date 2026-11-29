@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -836,6 +837,41 @@ def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
 
     request.join(timeout=5)
     assert not request.is_alive() and responses == [401]
+
+
+def test_watch_confirmation_reuses_only_the_reviewed_definition(agent_app):
+    client, owner, peer, doc, _ = agent_app
+    url = "/api/v1/watches"
+    headers = {**owner, "Idempotency-Key": str(uuid4())}
+    definition = {
+        "instruction": "Report decision changes.",
+        "source_document_ids": [doc],
+        "trigger": {"kind": "on_change"},
+        "confirmed": True,
+    }
+    ready = threading.Barrier(2)
+
+    def confirm():
+        ready.wait(timeout=5)
+        return client.application.test_client().post(url, headers=headers, json=definition)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = [future.result(timeout=5) for future in (pool.submit(confirm), pool.submit(confirm))]
+    assert sorted((first.status_code, second.status_code)) == [200, 201]
+    assert first.json["id"] == second.json["id"]
+    changed = client.post(url, headers=headers, json={**definition, "instruction": "Report all changes."})
+    assert changed.status_code == 409
+    assert [watch["id"] for watch in client.get(url, headers=owner).json["watches"]] == [first.json["id"]]
+
+    independent = client.post(url, headers={**headers, **peer}, json=definition)
+    assert independent.status_code == 201 and independent.json["id"] != first.json["id"]
+    assert client.post(url, headers={**owner, "Idempotency-Key": "invalid"}, json=definition).status_code == 400
+
+    watch_id = first.json["id"]
+    assert client.post(f"{url}/{watch_id}/revoke", headers=owner).status_code == 204
+    replay = client.post(url, headers=headers, json=definition)
+    assert replay.status_code == 200 and replay.json["id"] == watch_id
+    assert client.get(f"{url}/{watch_id}/runs", headers=owner).status_code == 404
 
 
 @pytest.mark.parametrize("legacy_state", ["first_claim", "backoff", "retry_claim"])

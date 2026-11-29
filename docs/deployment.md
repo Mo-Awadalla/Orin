@@ -85,6 +85,8 @@ To roll back the shared-agent watch release:
    clears their task results and questions. The old watch worker starts a new
    baseline and does not report changes that occurred before that check.
    A weekly retry that has not queued an agent task keeps its slot and deadline.
+   The downgrade also removes confirmation keys. Check the existing watches
+   before retrying any confirmation that did not return a response.
    In Compose, run the downgrade with `docker compose run --rm app flask
    --app run.py db downgrade 0010_agent_tasks` before switching image tags.
 4. Restore the previous `ORIN_WATCH_*` settings. If you use Compose, restore
@@ -122,6 +124,9 @@ Outside Compose, apply migrations and run `flask --app run.py watches work`
 and `flask --app run.py agent work` in separate processes. The Redis and OCR
 workers still handle document processing.
 
+In the dashboard, open **Watches**, review the instruction, sources, and
+schedule, then select **Confirm and start watch**.
+
 Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
 
 ```json
@@ -132,6 +137,13 @@ Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
   "confirmed": true
 }
 ```
+
+If you might retry the request, send an `Idempotency-Key` header with a
+canonical UUID. Use the same key and definition for every retry. Orin returns
+the existing watch with `200 OK` instead of creating another. A different
+definition with the same key returns `409 Conflict`.
+Keep the review open in the dashboard to retry the same confirmation. Orin
+does not store unconfirmed instructions in the browser after you leave the page.
 
 An `on_change` watch records a baseline before reporting changes. It compares
 the latest saved document state and can miss intermediate edits between checks.

@@ -18,12 +18,14 @@ class Watch(db.Model):
     __tablename__ = "watches"
     __table_args__ = (
         db.Index("ix_watches_owner_tenant", "owner_id", "tenant_id"),
+        db.Index("uq_watches_confirmation", "owner_id", "tenant_id", "confirmation_key", unique=True),
         db.Index("ix_watches_due", "next_due_at", "id", postgresql_where=db.text("revoked_at IS NULL")),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False)
+    confirmation_key = db.Column(db.String(36))
     instruction = db.Column(db.String(2000), nullable=False)
     source_document_ids = db.Column(db.JSON, nullable=False)
     trigger = db.Column(db.JSON, nullable=False)
