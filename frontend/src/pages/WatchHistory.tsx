@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import Button from "../components/ui/button/Button";
 import {
-  ApiError, listWatchRuns, type BriefAction, type BriefMode, type WatchQuestion, type WatchReportMode, type WatchRun,
+  ApiError, listWatchRuns, type BriefAction, type BriefMode, type RememberedResolution, type WatchQuestion, type WatchReportMode, type WatchRun,
 } from "../services/api";
 
 const metadata = "text-sm text-gray-600 dark:text-gray-400";
@@ -16,11 +16,23 @@ const briefStates: Record<BriefAction["state"], string> = {
 
 type History =
   | { status: "loading" }
-  | { status: "loaded"; runs: WatchRun[]; answer: AnswerAttempt | null; approval: BriefApproval | null }
+  | {
+      status: "loaded";
+      token: string;
+      runs: WatchRun[];
+      resolutions: RememberedResolution[] | undefined;
+      change: WatchChangeAttempt | null;
+      approval: BriefApproval | null;
+    }
   | { status: "error"; text: string };
 
-export type AnswerAttempt = { watchId: number; questionId: string } & (
-  | { state: "sending" }
+export type WatchChangeTarget = { watchId: number } & (
+  | { kind: "answer"; questionId: string }
+  | { kind: "forget"; resolutionId: number }
+);
+
+export type WatchChangeAttempt = WatchChangeTarget & (
+  | { state: "pending" }
   | { state: "settled"; message: string }
 );
 
@@ -34,15 +46,15 @@ function RunEvidence({ run, citedOnly = false }: { run: WatchRun; citedOnly?: bo
   const text = item ? null : run.question?.text ?? (citedOnly ? null : run.report);
   const citations = item ? [item] : run.citations;
   return <>
-    {text && <p className="whitespace-pre-wrap text-sm wrap-anywhere">{text}</p>}
+    {text && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{text}</p>}
     {citations.length > 0 && <ul className="space-y-2" aria-label="Source citations">
       {citations.map((citation, index) => <li key={`${citation.ref}:${index}`} className="border-l border-gray-300 pl-3 dark:border-gray-700">
-        <p className="text-sm font-medium wrap-anywhere">{citation.name ?? `Document #${citation.document_id}`}</p>
+        <p className="text-sm font-medium [overflow-wrap:anywhere]">{citation.name ?? `Document #${citation.document_id}`}</p>
         <Link to={`/documents/${citation.document_id}`} className="text-sm font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400">
           Open current document
         </Link>
         {citation.version && <span className={metadata}> · {citation.version === "before" ? "Before the change" : "At this check"}</span>}
-        <blockquote className="mt-1 whitespace-pre-wrap text-sm wrap-anywhere">{citation.quote}</blockquote>
+        <blockquote className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{citation.quote}</blockquote>
       </li>)}
     </ul>}
   </>;
@@ -80,14 +92,14 @@ function Clarification({ answer, change, disabled, sending, send }: {
 }
 
 export default function WatchHistory({
-  token, watchId, outcomes, attempt, sending, onAnswer, briefMode, briefApproval, onApproveBrief, reportMode,
+  token, watchId, outcomes, change, onAnswer, onForgetResolution, briefMode, briefApproval, onApproveBrief, reportMode,
 }: {
   token: string;
   watchId: number;
   outcomes: Record<string, string>;
-  attempt: AnswerAttempt | null;
-  sending: boolean;
+  change: WatchChangeAttempt | undefined;
   onAnswer: (taskId: string, question: WatchQuestion, answer: string) => void;
+  onForgetResolution: (resolutionId: number) => void;
   briefMode: BriefMode;
   briefApproval: BriefApproval | null;
   onApproveBrief: (taskId: string) => void;
@@ -97,10 +109,15 @@ export default function WatchHistory({
   const [revision, setRevision] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const historyHeading = useRef<HTMLHeadingElement>(null);
-  const settled = attempt?.state === "settled" ? attempt : null;
+  const thisChange = change?.watchId === watchId ? change : null;
+  const settled = thisChange?.state === "settled" ? thisChange : null;
+  const changing = change?.state === "pending";
+  const answering = changing && thisChange?.kind === "answer";
+  const forgetting = changing && thisChange?.kind === "forget";
   const applying = briefApproval?.state === "applying";
   const approvalSettled = briefApproval?.state === "settled" && briefApproval.watchId === watchId ? briefApproval : null;
-  const refreshing = history.status === "loaded" && (history.answer !== settled || history.approval !== approvalSettled);
+  const refreshing = history.status === "loaded"
+    && (history.token !== token || history.change !== settled || history.approval !== approvalSettled);
   const latestBrief = history.status === "loaded" ? history.runs.reduce<WatchRun | undefined>((latest, run) => {
     const revision = run.brief_action?.revision ?? 0;
     return revision > (latest?.brief_action?.revision ?? 0) ? run : latest;
@@ -121,8 +138,10 @@ export default function WatchHistory({
     setHistory({ status: "loading" });
     const controller = new AbortController();
     listWatchRuns(token, watchId, controller.signal)
-      .then(({ runs }) => {
-        if (!controller.signal.aborted) setHistory({ status: "loaded", runs, answer: settled, approval: approvalSettled });
+      .then(({ runs, remembered_resolutions }) => {
+        if (!controller.signal.aborted) setHistory({
+          status: "loaded", token, runs, resolutions: remembered_resolutions, change: settled, approval: approvalSettled,
+        });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -136,7 +155,7 @@ export default function WatchHistory({
     <section id={`watch-history-${watchId}`} className="space-y-3 border-t border-gray-200 pt-3 dark:border-gray-800" aria-label="Run history">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 ref={historyHeading} tabIndex={-1} className="text-sm font-semibold">Run history</h3>
-        <Button variant="outline" size="sm" disabled={history.status === "loading" || refreshing || sending || applying} onClick={reload}>Refresh history</Button>
+        <Button variant="outline" size="sm" disabled={history.status === "loading" || refreshing || changing || applying} onClick={reload}>Refresh history</Button>
       </div>
       {settled && history.status !== "error" && <p role="status" className={metadata}>{settled.message}</p>}
       {approvalSettled && history.status !== "error" && <p role="status" className={metadata}>{approvalSettled.message}</p>}
@@ -150,6 +169,31 @@ export default function WatchHistory({
             : <p className={metadata}>The latest applied revision is unavailable. No older revision is shown as current.</p>}
         </> : <p className={metadata}>No replacement has been applied to this watch’s private working brief yet.</p>}
       </div>}
+      {history.status === "loaded" && !refreshing && reportMode === "open_items" && history.resolutions && <section
+        className="space-y-2 border-b border-gray-200 pb-3 dark:border-gray-800" aria-labelledby={`watch-resolutions-${watchId}`}>
+        <h4 id={`watch-resolutions-${watchId}`} className="text-sm font-semibold">Remembered resolutions</h4>
+        {history.resolutions.length === 0 ? <p className={metadata}>No saved resolutions match the currently readable sources.</p> : <>
+          <p className={metadata}>After a source edit, Orin reassesses the evidence. Forgetting does not change completed digests.</p>
+          <ul className="space-y-3">
+            {history.resolutions.map((resolution) => <li key={resolution.id} className="space-y-2 border-l border-gray-300 pl-3 dark:border-gray-700">
+              <blockquote className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{resolution.quote}</blockquote>
+              <p className={metadata}>
+                <Link to={`/documents/${resolution.document_id}`} className="font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400">
+                  Open current document #{resolution.document_id}
+                </Link>
+                {" · Resolved "}<time dateTime={resolution.resolved_at}>{new Date(resolution.resolved_at).toLocaleString()}</time>
+              </p>
+              <Button variant="outline" size="sm" disabled={changing} onClick={() => {
+                historyHeading.current?.focus();
+                onForgetResolution(resolution.id);
+              }}>
+                {forgetting && thisChange.resolutionId === resolution.id ? "Forgetting…" : "Forget resolution"}
+                <span className="sr-only"> for {resolution.quote.slice(0, 80)}</span>
+              </Button>
+            </li>)}
+          </ul>
+        </>}
+      </section>}
       {history.status === "loading" || refreshing ? <p role="status" className={metadata}>Loading history…</p>
         : history.status === "error" ? <p role="alert" className={metadata}>{history.text}</p>
         : history.runs.length === 0 ? <p className={metadata}>No checks have run yet.</p>
@@ -167,6 +211,9 @@ export default function WatchHistory({
                   : outcomes[run.outcome] ?? "Status unavailable"}
               </p>
               <p className={metadata}>Scheduled <time dateTime={run.scheduled_for}>{new Date(run.scheduled_for).toLocaleString()}</time></p>
+              {run.task_outcome === "resolved_excerpt_overlap" && <p className={metadata}>
+                A candidate excerpt included a remembered resolution. Orin withheld the digest. Review the saved resolutions or update the source.
+              </p>}
               {action && <BriefReceipt action={action} />}
               {action?.state === "applied" && !action.current && <p className={metadata}>Replaced by a later revision.</p>}
               {run.superseded && <p className={metadata}>{supersededWarning}</p>}
@@ -183,15 +230,15 @@ export default function WatchHistory({
               </>}
               {question && task && !run.superseded && (question.kind === "item_status" ? <fieldset className="space-y-2">
                 <legend className="text-sm font-medium">Item status</legend>
-                <p className={metadata}>Your decision applies only to this digest.</p>
+                <p className={metadata}>Mark open applies to this draft only. Mark resolved saves this exact excerpt for this watch while all selected sources stay unchanged.</p>
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" disabled={sending} onClick={() => answerStatus(task, question, "open")}>Mark open</Button>
-                  <Button variant="outline" size="sm" disabled={sending} onClick={() => answerStatus(task, question, "resolved")}>Mark resolved</Button>
+                  <Button variant="outline" size="sm" disabled={changing} onClick={() => answerStatus(task, question, "open")}>Mark open</Button>
+                  <Button variant="outline" size="sm" disabled={changing} onClick={() => answerStatus(task, question, "resolved")}>Mark resolved</Button>
                 </div>
-                {attempt?.state === "sending" && attempt.questionId === question.id && <p role="status" className={metadata}>Saving item status…</p>}
+                {answering && thisChange.questionId === question.id && <p role="status" className={metadata}>Saving item status…</p>}
               </fieldset> : <Clarification key={question.id}
-                answer={drafts[question.id] ?? ""} disabled={sending}
-                sending={attempt?.state === "sending" && attempt.questionId === question.id}
+                answer={drafts[question.id] ?? ""} disabled={changing}
+                sending={answering && thisChange.questionId === question.id}
                 change={(value) => setDrafts((previous) => ({ ...previous, [question.id]: value }))}
                 send={(value) => onAnswer(task, question, value)} />)}
             </li>;

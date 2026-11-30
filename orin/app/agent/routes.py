@@ -117,7 +117,7 @@ def answer_task(task_id: str):
             return _error("The watch no longer accepts item status decisions", 409)
         if payload["answer"] not in (ItemStatus.OPEN, ItemStatus.RESOLVED):
             return _error("Choose open or resolved for this digest", 400)
-        answer_item_status(task, ItemStatus(payload["answer"]))
+        answer_item_status(scope, ItemStatus(payload["answer"]))
     else:
         task.turns = [*task.turns[:-1], {**task.turns[-1], "answer": payload["answer"]}]
         task.release(State.QUEUED)

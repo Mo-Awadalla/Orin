@@ -463,14 +463,35 @@ export interface WatchRun {
   citations: WatchCitation[];
   task_id: string | null;
   state: "queued" | "running" | "waiting" | "completed" | "blocked" | "failed" | null;
+  task_outcome: string | null;
   superseded: boolean;
   question: WatchQuestion | null;
   brief_action?: BriefAction;
 }
 
-export async function listWatchRuns(token: string, watchId: number, signal: AbortSignal): Promise<{ runs: WatchRun[] }> {
+export interface RememberedResolution {
+  id: number;
+  document_id: number;
+  quote: string;
+  resolved_at: string;
+}
+
+interface WatchRunsResponse {
+  runs: WatchRun[];
+  remembered_resolutions?: RememberedResolution[];
+}
+
+export async function listWatchRuns(token: string, watchId: number, signal: AbortSignal): Promise<WatchRunsResponse> {
   const response = await fetch(`${BASE_URL}/watches/${watchId}/runs`, { headers: authHeaders(token), signal });
-  return handleResponse<{ runs: WatchRun[] }>(response);
+  return handleResponse<WatchRunsResponse>(response);
+}
+
+export async function forgetWatchResolution(token: string, watchId: number, resolutionId: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/watches/${watchId}/resolutions/${resolutionId}/forget`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+  if (!response.ok) await handleResponse(response);
 }
 
 export async function answerWatchQuestion(token: string, taskId: string, questionId: string, answer: string): Promise<void> {

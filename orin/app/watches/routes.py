@@ -10,7 +10,8 @@ from ..agent.tasks import TaskScope, lock_watch_tasks, reconcile_watch_access, s
 from ..auth import authenticate_request, current_user
 from ..extensions import db
 from .briefs import action_view
-from .models import BriefAction, BriefMode, Outcome, ReportMode, Watch, WatchRun
+from .models import BriefAction, BriefMode, Outcome, ReportMode, Watch, WatchResolution, WatchRun
+from .resolutions import current_resolutions, discard_expired_resolutions
 from .schedule import next_due, parse_trigger
 from .sources import MAX_SOURCE_DOCUMENTS, lock_authorized_sources, sources_are_authorized
 
@@ -162,30 +163,39 @@ def _run_view(run: WatchRun, view: dict | None) -> dict:
         "citations": citations,
         "task_id": run.task_id,
         "state": state,
+        "task_outcome": view["outcome"] if view is not None else None,
         "superseded": view["superseded"] if view is not None else run.superseded,
         "question": question,
         "result": result,
     }
 
 
-@watches_bp.get("/<int:watch_id>/runs")
-def list_runs(watch_id):
-    candidate = db.session.scalar(
-        _owned_watches().where(Watch.id == watch_id, Watch.revoked_at.is_(None))
-    )
-    if candidate is None or not lock_owner(candidate.owner_id, candidate.tenant_id):
-        return _not_found()
+def _lock_watch_history(watch_id: int):
+    user = current_user()
+    if not lock_owner(user.id, user.tenant_id):
+        return None
     watch = db.session.scalar(
         _owned_watches().where(Watch.id == watch_id, Watch.revoked_at.is_(None))
         .with_for_update().execution_options(populate_existing=True)
     )
     if watch is None:
-        return _not_found()
+        return None
     tasks = lock_watch_tasks(watch.id)
     sources = lock_authorized_sources(watch.tenant_id, watch.source_document_ids)
     if not reconcile_watch_access(watch, sources, tasks):
         db.session.commit()
+        return None
+    if watch.report_mode == ReportMode.OPEN_ITEMS and sources.snapshot is not None:
+        discard_expired_resolutions(watch.id, sources.revisions)
+    return watch, tasks, sources
+
+
+@watches_bp.get("/<int:watch_id>/runs")
+def list_runs(watch_id):
+    history = _lock_watch_history(watch_id)
+    if history is None:
         return _not_found()
+    watch, tasks, sources = history
     runs = db.session.scalars(
         select(WatchRun).where(WatchRun.watch_id == watch.id)
         .order_by(WatchRun.scheduled_for.desc())
@@ -203,8 +213,36 @@ def list_runs(watch_id):
         if action := actions.get(run.id):
             view["brief_action"] = action_view(run, action, latest, view["report"] is not None)
         views.append(view)
+    response = {"runs": views}
+    if watch.report_mode == ReportMode.OPEN_ITEMS:
+        resolutions = db.session.scalars(
+            current_resolutions(watch.id, sources.revisions).order_by(WatchResolution.id)
+        ) if sources.snapshot is not None else ()
+        response["remembered_resolutions"] = [{
+            "id": resolution.id, "document_id": resolution.document_id,
+            "quote": resolution.quote, "resolved_at": resolution.resolved_at.isoformat(),
+        } for resolution in resolutions]
     db.session.commit()
-    return jsonify({"runs": views})
+    return jsonify(response)
+
+
+@watches_bp.post("/<int:watch_id>/resolutions/<int:resolution_id>/forget")
+def forget_resolution(watch_id, resolution_id):
+    history = _lock_watch_history(watch_id)
+    if history is None:
+        return _not_found()
+    watch, _, sources = history
+    resolution = None
+    if watch.report_mode == ReportMode.OPEN_ITEMS and sources.snapshot is not None:
+        resolution = db.session.scalar(
+            current_resolutions(watch.id, sources.revisions).where(WatchResolution.id == resolution_id)
+        )
+    if resolution is None:
+        db.session.commit()
+        return _not_found()
+    db.session.delete(resolution)
+    db.session.commit()
+    return "", 204
 
 
 @watches_bp.post("/<int:watch_id>/revoke")

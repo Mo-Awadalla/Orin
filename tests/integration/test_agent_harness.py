@@ -523,6 +523,94 @@ def test_open_item_digest_waits_for_exact_owner_decision(agent_app, standing_wat
     assert runs[0]["outcome"] == "report" and runs[0]["report"] == result["text"]
 
 
+def test_remembered_resolution_only_applies_to_unchanged_evidence(agent_app, standing_watch, provider):
+    client, owner, peer, doc, companion = agent_app
+    _, _, _, edit, create = standing_watch
+    edit(review_notes="\n".join((OPEN_ITEM, RESOLVED_ITEM, UNCERTAIN_ITEM, OTHER_UNCERTAIN_ITEM)))
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == companion).values(
+            status=DocumentStatus.COMPLETED, scan_status=ScanStatus.CLEAN, extracted_text="Filing workspace.",
+        ))
+    observe = create(REVIEWED_DIGEST, {
+        "kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC",
+    }, report_mode="open_items", source_document_ids=[doc, companion])
+
+    def mark(task, answer):
+        return client.post(f"{TASKS}/{task['id']}/answer", headers=owner, json={
+            "question_id": task["question"]["id"], "answer": answer,
+        })
+
+    with worker("watches"), worker():
+        record, runs = observe()
+        watch = f"/api/v1/watches/{record['id']}"
+        history = f"{watch}/runs"
+        first = runs[0]["task_id"]
+        _, runs = observe()
+        other_draft = runs[0]["task_id"]
+        proposed = wait_for(client, owner, other_draft, "waiting")
+        assert proposed["question"]["text"] == UNCERTAIN_ITEM
+        for quote in (UNCERTAIN_ITEM, OTHER_UNCERTAIN_ITEM):
+            question = wait_for(client, owner, first, "waiting")
+            assert question["question"]["text"] == quote
+            assert mark(question, "resolved").status_code == 202
+        original = wait_for(client, owner, first, "completed")["result"]
+        assert mark(proposed, "open").status_code == 202
+        other_result = wait_for(client, owner, other_draft, "completed")["result"]
+        assert {citation["quote"] for citation in other_result["citations"]} == {OPEN_ITEM, UNCERTAIN_ITEM}
+
+        saved = client.get(history, headers=owner).json["remembered_resolutions"]
+        assert {item["quote"] for item in saved} == {UNCERTAIN_ITEM, OTHER_UNCERTAIN_ITEM}
+        assert all(item["document_id"] == doc for item in saved)
+        forget_id = next(item["id"] for item in saved if item["quote"] == UNCERTAIN_ITEM)
+        forget = f"{watch}/resolutions/{forget_id}/forget"
+        assert client.get(history, headers=peer).status_code == 404
+        assert client.post(forget, headers=peer).status_code == 404
+
+        _, runs = observe()
+        again = wait_for(client, owner, runs[0]["task_id"], "completed")
+        assert again["result"]["text"] == OPEN_ITEM and again["question"] is None
+        assert client.post(forget, headers=owner).status_code == 204
+        assert client.get(f"{TASKS}/{first}", headers=owner).json["result"] == original
+
+        _, runs = observe()
+        again = wait_for(client, owner, runs[0]["task_id"], "waiting")
+        assert again["question"]["text"] == UNCERTAIN_ITEM
+        other_id = next(item["id"] for item in saved if item["quote"] == OTHER_UNCERTAIN_ITEM)
+        assert client.post(f"{watch}/resolutions/{other_id}/forget", headers=owner).status_code == 204
+        assert mark(again, "open").status_code == 202
+        next_review = wait_for(client, owner, runs[0]["task_id"], "waiting")
+        assert next_review["question"]["text"] == OTHER_UNCERTAIN_ITEM
+        assert mark(next_review, "resolved").status_code == 202
+        assert wait_for(client, owner, runs[0]["task_id"], "completed")["result"]["text"].endswith(UNCERTAIN_ITEM)
+
+        for notes in ("Changed the companion evidence.", None):
+            with client.application.app_context(), db.session.begin():
+                db.session.execute(update(Document).where(Document.id == companion).values(review_notes=notes))
+        assert client.get(history, headers=owner).json["remembered_resolutions"] == []
+        _, runs = observe()
+        new_id = runs[0]["task_id"]
+        again = wait_for(client, owner, new_id, "waiting")
+        assert again["question"]["text"] == UNCERTAIN_ITEM
+        assert mark(again, "open").status_code == 202
+        other = wait_for(client, owner, new_id, "waiting")
+        assert other["question"]["text"] == OTHER_UNCERTAIN_ITEM
+        assert mark(other, "resolved").status_code == 202
+        assert client.get(history, headers=owner).json["remembered_resolutions"][0]["quote"] == OTHER_UNCERTAIN_ITEM
+        with client.application.app_context():
+            original_tenant = db.session.get(Document, companion).tenant_id
+            restricted = Tenant(name="Fictional restricted workspace", slug="fictional-resolution-scope")
+            db.session.add(restricted)
+            db.session.flush()
+            db.session.execute(update(Document).where(Document.id == companion).values(tenant_id=restricted.id))
+            db.session.commit()
+        assert client.get(history, headers=owner).status_code == 404
+        with client.application.app_context(), db.session.begin():
+            db.session.execute(update(Document).where(Document.id == companion).values(tenant_id=original_tenant))
+        assert client.get(history, headers=owner).json["remembered_resolutions"] == []
+        assert client.post(f"{watch}/revoke", headers=owner).status_code == 204
+        assert client.get(history, headers=owner).status_code == 404
+
+
 @pytest.mark.parametrize("interruption", ["later_metadata_edit", "temporary_unreadability"])
 def test_watch_keeps_last_unreported_decision(standing_watch, provider, interruption):
     client, owner, doc, edit_document, create = standing_watch

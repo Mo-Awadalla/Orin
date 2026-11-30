@@ -117,3 +117,18 @@ class BriefAction(db.Model):
     authority = db.Column(db.String(8))
     applied_at = db.Column(db.DateTime(timezone=True))
 
+
+class WatchResolution(db.Model):
+    __tablename__ = "watch_resolutions"
+    __table_args__ = (
+        db.UniqueConstraint("watch_id", "revision_digest", "document_id", "quote_digest", name="uq_watch_resolution"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    watch_id = db.Column(db.Integer, db.ForeignKey("watches.id", ondelete="CASCADE"), nullable=False)
+    revision_digest = db.Column(db.String(64), nullable=False)
+    document_id = db.Column(db.Integer, db.ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    quote_digest = db.Column(db.String(64), nullable=False)
+    quote = db.Column(db.Text, nullable=False)
+    resolved_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.func.now())
+

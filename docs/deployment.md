@@ -76,6 +76,10 @@ Recommended components:
 
 ## 5. Rollback
 
+Before downgrading past `0018`, revoke watches with remembered resolutions.
+Revocation clears their saved decisions, including expired ones. The
+migration refuses to drop the table while any saved decision remains.
+
 Before downgrading past `0017`, stop all workers. Revoke every active open-item
 digest through the current API, then follow the applicable rollback below.
 The migration refuses to downgrade while an open-item digest is active. An
@@ -205,11 +209,18 @@ Orin classifies cited items from the selected sources. If an item's status is
 uncertain, open the watch's run and mark the item open or resolved. Orin does
 not publish the digest until every uncertain item in that draft has been
 reviewed. The finished digest contains only exact excerpts for open items.
-Your answer applies only to that draft, not to future checks.
+**Mark open** applies to the current draft without changing a saved decision.
+**Mark resolved** also suppresses the same quoted item in later digests from
+this watch while every selected source remains unchanged. An edit triggers
+reassessment even if someone restores the previous text. Select **Forget resolution**
+in the watch history to remove the saved decision without changing completed reports.
 
 API clients can use the task's pending `question.kind` to distinguish item
 review from ordinary clarification. For `item_status`, send `open` or
 `resolved` in `answer`, with that question's `question_id`.
+The run-history response includes current `remembered_resolutions` for an
+open-item digest. To remove one, call
+`POST /api/v1/watches/<id>/resolutions/<resolution_id>/forget`.
 
 Read private results at `GET /api/v1/watches/<id>/runs`. A run with a `task_id`
 links to the normal agent task. Read its trace or answer its pending question

@@ -12,7 +12,6 @@ from .protocol import (
     BRIEF_TOOLS,
     MAX_MODEL_CALLS,
     MAX_REQUEST_BYTES,
-    MAX_RESULT,
     OPEN_ITEM_TOOLS,
     SUMMARY_INSTRUCTIONS,
     SYSTEM_PROMPT,
@@ -21,7 +20,6 @@ from .protocol import (
     AskUser,
     Citation,
     Finish,
-    ItemStatus,
     ProposePrivateBrief,
     Quiet,
     ReadPassage,
@@ -178,14 +176,13 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         ):
             _reject(task, step, tool)
             return
-        possible_quotes = [item.quote for item in action.items if item.status != ItemStatus.RESOLVED]
-        if len("\n".join(possible_quotes)) > MAX_RESULT:
-            _reject(task, step, tool)
-            return
-        publish_or_review(task, [
+        items = [
             {"status": item.status, "citation": citation}
             for item, citation in zip(action.items, citations, strict=True)
-        ])
+        ]
+        if failure := publish_or_review(scope, items):
+            _reject(task, step, tool, failure)
+            return
         _record(task, step, tool, "classified")
         return
     if isinstance(action, Finish):
@@ -261,7 +258,9 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
             _apply(scope, step, evidence, action)
         if (
             task.state == State.FAILED and step < MAX_MODEL_CALLS
-            and task.outcome in ("provider_error", "invalid_model_response", "invalid_tool_action")
+            and task.outcome in (
+                "provider_error", "invalid_model_response", "invalid_tool_action", "resolved_excerpt_overlap",
+            )
         ):
             retry_weekly_failure(scope)
         if (

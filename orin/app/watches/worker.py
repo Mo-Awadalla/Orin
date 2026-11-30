@@ -11,7 +11,8 @@ from ..agent.models import AgentTask, State
 from ..agent.tasks import enqueue_task, reconcile_watch_access, scrub_owner_access
 from ..extensions import db
 from .briefs import latest_revision
-from .models import BriefMode, Outcome, Watch, WatchRun
+from .models import BriefMode, Outcome, ReportMode, Watch, WatchRun
+from .resolutions import discard_expired_resolutions
 from .schedule import FAILURE_DELAY, next_due
 from .sources import Comparison, lock_authorized_sources, snapshot_versions
 
@@ -46,6 +47,8 @@ def _observe_watch(watch: Watch) -> None:
     watch.coverage = sources.coverage if sources is not None else {"kind": "access_unavailable"}
     if snapshot is not None:
         watch.last_full_coverage_at = observed_at
+        if watch.report_mode == ReportMode.OPEN_ITEMS:
+            discard_expired_resolutions(watch.id, sources.revisions)
     retry_slot = watch.weekly_retry_slot
     scheduled_for = retry_slot if retry_slot is not None else watch.next_due_at
     run = WatchRun(watch_id=watch.id, scheduled_for=scheduled_for, finished_at=observed_at)

@@ -3,9 +3,9 @@ import { Link } from "react-router";
 import { useAuth } from "../auth/AuthContext";
 import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
-import WatchHistory, { type AnswerAttempt, type BriefApproval } from "./WatchHistory";
+import WatchHistory, { type BriefApproval, type WatchChangeAttempt, type WatchChangeTarget } from "./WatchHistory";
 import {
-  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, listDocuments, listWatches, revokeWatch,
+  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, forgetWatchResolution, listDocuments, listWatches, revokeWatch,
   type BriefMode, type Document, type Watch, type WatchQuestion, type WatchReportMode, type WatchTrigger,
 } from "../services/api";
 
@@ -326,7 +326,12 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   );
 }
 
-function WatchList({ token }: { token: string }) {
+type PendingWatchChange = Extract<WatchChangeAttempt, { state: "pending" }> & { result: Promise<string> };
+type WatchChange = PendingWatchChange | Extract<WatchChangeAttempt, { state: "settled" }>;
+
+const pendingWatchChanges = new Map<string, PendingWatchChange>();
+
+function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
   const [watches, setWatches] = useState<Watch[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -335,8 +340,7 @@ function WatchList({ token }: { token: string }) {
   const [revoking, setRevoking] = useState<number | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
   const [openHistory, setOpenHistory] = useState<number | null>(null);
-  const answerInFlight = useRef(false);
-  const [answerAttempt, setAnswerAttempt] = useState<AnswerAttempt | null>(null);
+  const [change, setChange] = useState<WatchChange | undefined>(() => pendingWatchChanges.get(ownerKey));
   const [briefApproval, setBriefApproval] = useState<BriefApproval | null>(null);
   const refresh = useCallback(async () => {
     const request = ++latestRequest.current;
@@ -355,6 +359,16 @@ function WatchList({ token }: { token: string }) {
   }, [token]);
   useEffect(() => { void refresh(); }, [refresh]);
 
+  useEffect(() => {
+    if (change?.state !== "pending") return;
+    const { result, ...target } = change;
+    let active = true;
+    void result.then((message) => {
+      if (active) setChange({ ...target, state: "settled", message });
+    });
+    return () => { active = false; };
+  }, [change]);
+
   async function revoke(id: number) {
     setNotice("");
     setRevoking(id);
@@ -370,22 +384,38 @@ function WatchList({ token }: { token: string }) {
     }
   }
 
-  async function answer(watchId: number, taskId: string, question: WatchQuestion, value: string) {
-    if (answerInFlight.current || answerAttempt?.state === "sending") return;
-    answerInFlight.current = true;
-    const scope = { watchId, questionId: question.id };
-    setAnswerAttempt({ ...scope, state: "sending" });
-    let text: string;
-    try {
-      await answerWatchQuestion(token, taskId, question.id, value);
-      text = question.kind === "item_status" ? "Item status saved." : "Answer accepted. Orin will resume the check.";
-    } catch (error) {
-      text = error instanceof ApiError && error.status === 409
-        ? "This question is no longer pending. Your answer was not used."
-        : "Orin could not confirm the answer. Check the refreshed history before trying again.";
-    }
-    setAnswerAttempt({ ...scope, state: "settled", message: text });
-    answerInFlight.current = false;
+  function submitChange(target: WatchChangeTarget, send: () => Promise<string>) {
+    if (pendingWatchChanges.has(ownerKey) || change?.state === "pending") return;
+    const result = send().finally(() => pendingWatchChanges.delete(ownerKey));
+    const pending: PendingWatchChange = { ...target, state: "pending", result };
+    pendingWatchChanges.set(ownerKey, pending);
+    setChange(pending);
+  }
+
+  function answer(watchId: number, taskId: string, question: WatchQuestion, value: string) {
+    submitChange({ watchId, kind: "answer", questionId: question.id }, async () => {
+      try {
+        await answerWatchQuestion(token, taskId, question.id, value);
+        return question.kind === "item_status" ? "Item status saved." : "Answer accepted. Orin will resume the check.";
+      } catch (error) {
+        return error instanceof ApiError && error.status === 409
+          ? "This question is no longer pending. Your answer was not used."
+          : "Orin could not confirm the answer. Check the refreshed history before trying again.";
+      }
+    });
+  }
+
+  function forgetResolution(watchId: number, resolutionId: number) {
+    submitChange({ watchId, kind: "forget", resolutionId }, async () => {
+      try {
+        await forgetWatchResolution(token, watchId, resolutionId);
+        return "Resolution forgotten. Completed digests are unchanged.";
+      } catch (error) {
+        return error instanceof ApiError && error.status === 404
+          ? "This resolution is no longer available."
+          : "Orin could not confirm the change. Check the refreshed history before trying again.";
+      }
+    });
   }
 
   async function approveBrief(watchId: number, taskId: string) {
@@ -443,8 +473,9 @@ function WatchList({ token }: { token: string }) {
                   {openHistory === watch.id ? "Hide runs" : "View runs"}
                 </button>
                 {openHistory === watch.id && revoking !== watch.id && <WatchHistory token={token} watchId={watch.id} outcomes={outcomes}
-                  attempt={answerAttempt?.watchId === watch.id ? answerAttempt : null} sending={answerAttempt?.state === "sending"}
-                  onAnswer={(taskId, question, value) => void answer(watch.id, taskId, question, value)}
+                  change={change}
+                  onAnswer={(taskId, question, value) => answer(watch.id, taskId, question, value)}
+                  onForgetResolution={(resolutionId) => forgetResolution(watch.id, resolutionId)}
                   briefMode={watch.brief_mode} briefApproval={briefApproval} reportMode={watch.report_mode}
                   onApproveBrief={(taskId) => void approveBrief(watch.id, taskId)} />}
                 {confirmRevoke === watch.id ? <div className="space-y-2">
@@ -468,6 +499,7 @@ function WatchList({ token }: { token: string }) {
 
 export default function Watches() {
   const { user, token, loading } = useAuth();
+  const ownerKey = user ? `${user.tenant_id}/${user.id}` : "";
   return (
     <div className="space-y-5 text-gray-900 dark:text-white/90">
       <PageMeta title="Watches | Orin" description="Set up and manage your private standing watches." />
@@ -476,7 +508,7 @@ export default function Watches() {
         <p className={muted}>Give Orin a standing instruction to check selected documents after you leave.</p>
       </header>
       {loading ? <p role="status" className={muted}>Checking your account…</p>
-        : user && token ? <WatchList key={`${user.tenant_id}/${user.id}`} token={token} />
+        : user && token ? <WatchList key={ownerKey} ownerKey={ownerKey} token={token} />
         : <Link className="text-sm font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400" to="/login">Sign in to manage watches</Link>}
     </div>
   );

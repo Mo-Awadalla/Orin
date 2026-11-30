@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from ..extensions import db
 from .evidence import Evidence, lock_owner, lock_sources, versions
@@ -81,10 +81,12 @@ def lock_watch_tasks(watch_id: int) -> dict[str, AgentTask]:
 
 
 def scrub_watch(watch: Watch, tasks: dict[str, AgentTask] | None = None) -> None:
-    from ..watches.models import Outcome, WatchRun
+    from ..watches.models import Outcome, ReportMode, WatchResolution, WatchRun
 
     watch.coverage = None
     watch.last_full_coverage_at = None
+    if watch.report_mode == ReportMode.OPEN_ITEMS:
+        db.session.execute(delete(WatchResolution).where(WatchResolution.watch_id == watch.id))
 
     has_history = db.session.scalar(select(WatchRun.id).where(
         WatchRun.watch_id == watch.id,
