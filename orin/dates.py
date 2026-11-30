@@ -6,6 +6,32 @@ from typing import Optional, List, Tuple
 
 from .config import Config
 
+_MONTH = (
+    r'(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?'
+    r'|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?'
+)
+_DAY = r'\d{1,2}(?:st|nd|rd|th)?'
+_ORDINAL_DAY = re.compile(r'\b(\d{1,2})(?:st|nd|rd|th)\b(?:\s+day\b)?(?:\s+of\b)?', re.IGNORECASE)
+_DATE_TOKEN = re.compile(
+    r'(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?'
+    r'(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}'
+    r'|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}'
+    rf'|{_DAY}(?:\s+day)?(?:\s+of)?[\s-]+{_MONTH},?[\s-]+\d{{4}}'
+    rf'|{_MONTH}\s+{_DAY},?\s+\d{{4}})\b',
+    re.IGNORECASE,
+)
+_EFFECTIVE_LABEL = re.compile(
+    r'\b(?:effective(?:\s+date)?|date\s+effective|commencement\s+date)\b'
+    r'(?:\s*(?:[:=\u2013\u2014-]|\bis\b|\bon\b|\bfrom\b|\bof\b|\bas\s+of\b))*\s*(?:the\s+)?',
+    re.IGNORECASE,
+)
+# A label qualified by one of these words names some other event's date, not this document's.
+_NON_OPERATIVE_QUALIFIERS = frozenset({
+    'proposed', 'previous', 'prior', 'original', 'former', 'superseded', 'requested',
+    'anticipated', 'expected', 'target', 'planned', 'tentative', 'estimated', 'draft',
+    'amendment', 'amended',
+})
+
 
 class DateExtractor:
     """Extract dates from documents and filenames."""
@@ -71,7 +97,6 @@ class DateExtractor:
         }
 
         effective_patterns = [
-            r'effective\s+(?:date\s+)?(?:of\s+)?(?:as\s+of\s+)?([^\.;\n]+)',
             r'commencing\s+(?:on\s+)?([^\.;\n]+)',
             r'beginning\s+(?:on\s+)?([^\.;\n]+)',
             r'starts?\s+(?:on\s+)?([^\.;\n]+)',
@@ -108,7 +133,7 @@ class DateExtractor:
             r'subject\s+to\s+review\s+(?:on\s+)?([^\.;\n]+)'
         ]
 
-        metadata['effective_date'] = self._extract_first_date(text, effective_patterns, dateparser)
+        metadata['effective_date'] = self._extract_effective_date(text, dateparser, effective_patterns)
         metadata['expiration_date'] = self._extract_first_date(text, expiration_patterns, dateparser)
         metadata['renewal_date'] = self._extract_first_date(text, renewal_patterns, dateparser)
         metadata['termination_date'] = self._extract_first_date(text, termination_patterns, dateparser)
@@ -121,6 +146,27 @@ class DateExtractor:
             logging.warning("⚠️  No dates found for backend tracking")
 
         return metadata
+
+    def _extract_effective_date(self, text, dateparser_module, fallback_patterns):
+        """Use agreeing operative labels; only infer a date if there is no labeled value."""
+        effective = None
+        for label in _EFFECTIVE_LABEL.finditer(text):
+            line_start = text.rfind('\n', 0, label.start()) + 1
+            qualifiers = re.findall(r'[a-z]+', text[line_start:label.start()].lower())[-3:]
+            if _NON_OPERATIVE_QUALIFIERS.intersection(qualifiers):
+                continue
+            token = _DATE_TOKEN.match(text, label.end())
+            if not token:
+                continue
+            parsed = dateparser_module.parse(_ORDINAL_DAY.sub(r'\1', token.group()))
+            if parsed and self.cfg.MIN_YEAR <= parsed.year <= self.cfg.MAX_YEAR:
+                value = parsed.date()
+                if effective is not None and value != effective:
+                    return None
+                effective = value
+        if effective is not None:
+            return effective.isoformat()
+        return self._extract_first_date(text, fallback_patterns, dateparser_module)
 
     def _extract_first_date(self, text, patterns, dateparser_module, max_matches=3):
         """Helper: extract the first valid date from a list of regex patterns."""
