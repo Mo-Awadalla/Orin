@@ -1,13 +1,6 @@
 """Tests for pilot-readiness foundation behavior."""
 
 from orin.backends.nvidia import NvidiaOCRBackend
-from orin.vendors import VendorExtractor
-
-
-def test_vendor_can_be_inferred_from_upload_filename():
-    extractor = VendorExtractor()
-    assert extractor.extract_vendor_from_filename("Acme_Corp_MSA_2024.pdf") == "Acme Corp"
-    assert extractor.extract_vendor_from_filename("Globex-NDA-final.docx") == "Globex"
 
 
 def test_nvidia_backend_is_not_available_until_implemented(monkeypatch):

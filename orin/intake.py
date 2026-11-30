@@ -1,35 +1,19 @@
-"""Document intake pipeline — extraction, classification, and naming behind a single interface.
-
-Pipeline (per document):
-  1. SmartReader.progressively_ocr_front_pages() → focused text snippet
-     - Renders pages 1..N through a shared PageRenderer
-     - Widens the page range until a vendor preamble / title-line is found
-       or the cumulative text crosses SMALL_LM_MIN_TEXT_LENGTH
-     - Stops at SMALL_LM_MAX_PAGES
-  2. SmallLMModel.analyze(snippet) → {"doc_type": ..., "vendor": ...}
-     - When SMALL_LM_ENABLED is false or the model is unavailable, the
-       legacy regex-based DocumentTypeClassifier and VendorExtractor
-       cascade is used as a fallback.
-  3. (unchanged) DocumentStatusClassifier for final/supporting via
-     RF-DETR on the last pages + regex fallback.
-  4. (unchanged) DateExtractor for effective/expiration/renewal/review dates.
-
-The SmartReader and the signature detector share the same PageRenderer,
-so a 1-page addendum is rendered exactly once.
-"""
+"""Document intake pipeline: extraction, classification, and naming."""
 import logging
 import os
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 from .classifiers import DocumentStatusClassifier, DocumentTypeClassifier
 from .config import Config
 from .dates import DateExtractor
 from .extractors import TextExtractor
+from .identity import explicit_identity
 from .ml_model import SmallLMModel
 from .smart_reader import SmartReader
 from .utils import clean_vendor_for_filename
-from .vendors import VendorExtractor
+from .vendors import Evidence, VendorAttribution, attribute_vendor, party_key
 
 
 @dataclass
@@ -44,6 +28,8 @@ class DocumentRecord:
     signature_analysis: Dict[str, Any]
     text_content: str
     error: Optional[str] = None
+    # How the vendor was resolved: attribution state, reason and the source claims read.
+    vendor_evidence: Dict[str, Any] = field(default_factory=dict)
 
 
 class DocumentIntake:
@@ -65,71 +51,53 @@ class DocumentIntake:
         smart_reader: Optional[SmartReader] = None,
         ocr_backend=None,
     ):
-        # One TextExtractor → one shared PageRenderer for both SmartReader
-        # and the signature detector.  Pass the same instance into both.
         self.text_extractor = text_extractor or TextExtractor(ocr_backend=ocr_backend)
         self.date_extractor = date_extractor or DateExtractor()
         self.doc_type_classifier = doc_type_classifier or DocumentTypeClassifier()
         self.status_classifier = status_classifier or DocumentStatusClassifier()
-        self.vendor_extractor = VendorExtractor(vendor_master_list)
+        self.vendor_master_list = vendor_master_list or []
         self.small_lm = small_lm or SmallLMModel()
-        self.smart_reader = smart_reader or SmartReader(
-            text_extractor=self.text_extractor,
-            page_renderer=self.text_extractor.page_renderer,
-        )
+        self.smart_reader = smart_reader or SmartReader(text_extractor=self.text_extractor)
 
     # -- public interface --------------------------------------------------
 
-    def analyze(self, file_path: str, vendor_folder: str) -> DocumentRecord:
+    def analyze(self, file_path: str, *, original_name: Optional[str] = None) -> DocumentRecord:
         """Extract, classify, and analyse a single document.
 
         Args:
             file_path: Path to the document file.
-            vendor_folder: Name of the vendor folder containing the file.
+            original_name: The uploaded file's own name when `file_path` is a scratch copy. A
+                name or folder only labels where a file is kept: it may inform the type and
+                date, never the vendor.
 
         Returns:
             DocumentRecord with analysis results, or with error set if processing failed.
         """
-        filename = os.path.basename(file_path)
+        filename = original_name or os.path.basename(file_path)
 
         try:
-            if file_path.lower().endswith(".pdf") and self.text_extractor.page_renderer.total_pages(file_path) <= 0:
-                raise ValueError("PDF could not be parsed")
-
-            # 1. Progressive OCR of the front pages through the shared renderer
-            text_content, region_found, pages_read = self.smart_reader.read(file_path)
-            if pages_read:
-                logging.debug(
-                    f"SmartReader consumed {pages_read} page(s) "
-                    f"(region_found={region_found}) for {filename}"
-                )
-
-            # 2. Doc type + vendor via the small LM (or legacy fallback)
-            doc_type, vendor_name = self._classify_with_lm(
-                text_content, filename, vendor_folder
+            pdf_session = (
+                self.text_extractor.page_session(file_path)
+                if file_path.lower().endswith(".pdf") else nullcontext()
             )
+            with pdf_session as pages:
+                text_content, region_found, pages_read = self.smart_reader.read(file_path, page_session=pages)
+                # Attribute while the opening pages are still in the session's bounded cache; located
+                # words are read only if the text has a role header row to split into columns.
+                layouts = (pages.layout_words(n) for n in range(1, pages_read + 1)) if pages else ()
+                attribution = attribute_vendor(text_content, layouts)
+                status, sig_analysis = self.status_classifier.analyze_signatures(text_content, page_session=pages)
+            if pages_read:
+                logging.debug("SmartReader consumed %s page(s) (region_found=%s)", pages_read, region_found)
 
-            # 3. Apply master-list fuzzy match if configured
-            if vendor_name and self.vendor_extractor.vendor_master_list:
-                vendor_name, _ = self.vendor_extractor.match_vendor_against_master_list(
-                    vendor_name
-                )
+            doc_type, vendor_name, vendor_evidence = self._classify_with_lm(text_content, filename, attribution)
             clean_vendor = clean_vendor_for_filename(vendor_name)
 
-            # 4. Signature analysis + execution status (reuses the shared
-            #    PageRenderer — see _render_pdf_pages in classifiers.py)
-            sig_analysis = self.status_classifier.get_signature_analysis(
-                text_content, file_path=file_path
-            )
-            status = self.status_classifier.classify_status(
-                filename, text_content, file_path=file_path
-            )
-
-            # 5. Extract dates
             date_str = self.date_extractor.extract_date_from_text(text_content, filename)
             date_metadata = self.date_extractor.extract_dates_with_metadata(text_content)
 
-            logging.info("Intake analysis complete (type=%s, status=%s)", doc_type, status)
+            logging.info("Intake analysis complete (type=%s, status=%s, vendor_state=%s)",
+                         doc_type, status, vendor_evidence["state"])
 
             return DocumentRecord(
                 vendor=vendor_name,
@@ -140,6 +108,7 @@ class DocumentIntake:
                 date_metadata=date_metadata,
                 signature_analysis=sig_analysis,
                 text_content=text_content,
+                vendor_evidence=vendor_evidence,
             )
 
         except Exception as e:
@@ -156,38 +125,45 @@ class DocumentIntake:
                 error=str(e),
             )
 
-    def _classify_with_lm(
-        self, text_content: str, filename: str, vendor_folder: str
-    ):
-        """Run the small LM and fall back to the legacy cascade on any failure."""
-        cfg = Config.get()
+    def _classify_with_lm(self, text_content: str, filename: str, attribution: VendorAttribution):
+        """Take the vendor only from source roles; a title, the model or the classifier decides the type.
 
-        # Try the small LM first
+        Without a grounded supplier the vendor stays empty: a model's vendor output,
+        a folder or a filename never chooses it.
+        """
+        evidence = attribution.trace()
+        vendor_name = ""
+        if attribution.state is Evidence.GROUNDED:
+            vendor_name = self._master_spelling(attribution.vendor)
+
+        explicit = explicit_identity(text_content)
+        if explicit is not None and vendor_name and party_key(explicit[1]) == party_key(attribution.vendor):
+            return explicit[0], vendor_name, evidence
+
+        cfg = Config.get()
         lm_result = None
-        if cfg.SMALL_LM_ENABLED and self.small_lm.is_available() and text_content:
+        if text_content and cfg.SMALL_LM_ENABLED and self.small_lm.is_available():
             try:
                 lm_result = self.small_lm.analyze(text_content)
             except Exception as exc:
                 logging.debug(f"SmallLMModel.analyze failed: {exc}")
                 lm_result = None
 
-        doc_type = ""
-        vendor_name = ""
-        if lm_result:
-            doc_type = (lm_result.get("doc_type") or "").upper().strip()
-            vendor_name = (lm_result.get("vendor") or "").strip()
-
-        # Legacy fallback for doc type
+        doc_type = ((lm_result or {}).get("doc_type") or "").upper().strip()
+        if lm_result and lm_result.get("vendor"):
+            evidence["model_vendor"] = "ignored"
         if not doc_type:
             doc_type = self.doc_type_classifier.identify_type(text_content, filename)
+        return doc_type or "CONTRACT", vendor_name, evidence
 
-        # Legacy fallback cascade for vendor: folder → filename.
-        if not vendor_name:
-            vendor_name = self.vendor_extractor.extract_vendor_from_folder(vendor_folder) or ""
-        if not vendor_name:
-            vendor_name = self.vendor_extractor.extract_vendor_from_filename(filename) or ""
-
-        return doc_type or "CONTRACT", vendor_name
+    def _master_spelling(self, vendor_name: str) -> str:
+        """Use a master-list spelling only for the same source spelling."""
+        source_key = " ".join(vendor_name.casefold().split())
+        return next(
+            (name for name in self.vendor_master_list
+             if " ".join(name.casefold().split()) == source_key),
+            vendor_name,
+        )
 
     def generate_filename(
         self,

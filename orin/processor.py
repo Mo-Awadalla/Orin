@@ -5,13 +5,11 @@ import os
 import shutil
 from collections import defaultdict
 from datetime import datetime
-from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, List, Optional
 
 from .config import Config
-from .intake import DocumentIntake, DocumentRecord
-from .utils import clean_vendor_for_filename, get_unique_filename, resolve_filename_conflict, setup_directories
+from .intake import DocumentIntake
+from .utils import metadata_path, resolve_filename_conflict, setup_directories
 
 
 class DocumentProcessor:
@@ -60,14 +58,15 @@ class DocumentProcessor:
                     os.makedirs(os.path.join(vendor_path, name), exist_ok=True)
 
             for root, dirs, files in os.walk(vendor_path):
-                if create_subfolders and root == vendor_path:
+                at_vendor_root = root == vendor_path
+                if create_subfolders and at_vendor_root:
                     dirs[:] = [name for name in dirs if name not in output_dirs]
                 for file in files:
                     file_path = os.path.join(root, file)
                     file_ext = os.path.splitext(file)[1].lower()
                     if file_ext in self.cfg.SUPPORTED_EXTENSIONS:
                         try:
-                            if not create_subfolders and self._is_filed_output(file_path):
+                            if at_vendor_root and not create_subfolders and self._is_filed_output(file_path):
                                 continue
                             self._process_single_file(
                                 file_path, vendor_folder, vendor_path,
@@ -80,16 +79,17 @@ class DocumentProcessor:
     @staticmethod
     def _is_filed_output(path):
         """In a flat vendor folder, a matching sidecar distinguishes output from new input."""
-        sidecar = f"{os.path.splitext(path)[0]}.metadata.json"
         try:
-            with open(sidecar, encoding="utf-8") as stream:
+            with open(metadata_path(path), encoding="utf-8") as stream:
                 metadata = json.load(stream)
         except (FileNotFoundError, ValueError):
             return False
+        if not isinstance(metadata, dict) or metadata.get("original_filename") != os.path.basename(path):
+            return False
+        file_stat = os.stat(path)
         return (
-            isinstance(metadata, dict)
-            and metadata.get("original_filename") == os.path.basename(path)
-            and metadata.get("file_modified_timestamp") == datetime.fromtimestamp(os.stat(path).st_mtime).isoformat()
+            metadata.get("file_modified_timestamp") == datetime.fromtimestamp(file_stat.st_mtime).isoformat()
+            and metadata.get("file_created_timestamp") == datetime.fromtimestamp(file_stat.st_ctime).isoformat()
         )
 
     def _get_unique_id(self, vendor_name, doc_type):
@@ -105,7 +105,7 @@ class DocumentProcessor:
         logging.info(f"Processing: {filename}")
 
         # 1. Run the intake analysis pipeline
-        record = self.intake.analyze(file_path=file_path, vendor_folder=folder_name)
+        record = self.intake.analyze(file_path)
 
         if record.error:
             self._move_to_error_folder(file_path, record.error)
@@ -128,7 +128,7 @@ class DocumentProcessor:
 
         # 5. Move file
         target_path = os.path.join(target_folder, new_filename)
-        target_path = resolve_filename_conflict(target_path)
+        target_path = resolve_filename_conflict(target_path, with_metadata=True)
         new_filename = os.path.basename(target_path)
         shutil.move(file_path, target_path)
 
@@ -153,7 +153,7 @@ class DocumentProcessor:
     def _create_metadata(self, file_path, record, new_filename):
         """Create comprehensive metadata JSON file for backend tracking."""
         try:
-            metadata_file = f"{os.path.splitext(file_path)[0]}.metadata.json"
+            metadata_file = metadata_path(file_path)
             metadata_dir = os.path.dirname(metadata_file)
             if not os.path.exists(metadata_dir):
                 os.makedirs(metadata_dir, exist_ok=True)

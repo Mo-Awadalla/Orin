@@ -410,12 +410,10 @@ def _lock_job(job_id):
 
 def _analyze_and_publish(job, doc, lease_token):
     source_key = doc.source_storage_key or doc.storage_key or doc.stored_path
-    # Upload storage uses random isolation directories; never treat that UUID as vendor metadata.
-    vendor_folder = ""
     intake = preload_pipeline()
     try:
         with local_file_for_processing(source_key) as source_path:
-            record = intake.analyze(source_path, vendor_folder)
+            record = intake.analyze(source_path, original_name=doc.original_name)
     except (TimeoutError,) as exc:
         raise ProcessingTimeout(str(exc)) from exc
     except (OSError, ConnectionError) as exc:
@@ -439,10 +437,11 @@ def _analyze_and_publish(job, doc, lease_token):
     doc.metadata_json = {
         "document_type": record.doc_type, "execution_status": record.status, "vendor": record.vendor,
         "date_str": record.date_str, "date_metadata": record.date_metadata,
+        "vendor_evidence": record.vendor_evidence,
         "signature_analysis": record.signature_analysis, "retention_category": doc.retention_category,
     }
     doc.generated_filename = filename
-    if record.signature_analysis and record.signature_analysis.get("review_required"):
+    if not record.vendor or record.signature_analysis.get("review_required"):
         doc.review_status = ReviewStatus.NEEDS_REVIEW
 
     # A job-scoped staging file makes a partially-written artifact unpublishable.

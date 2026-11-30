@@ -14,7 +14,7 @@ class FakeIntake:
         self.error = error
         self.exception = exception
 
-    def analyze(self, path, vendor_folder):
+    def analyze(self, path, *, original_name=None):
         if self.exception:
             raise self.exception
         return SimpleNamespace(
@@ -22,6 +22,7 @@ class FakeIntake:
             doc_type="MSA",
             status="final",
             vendor="Synthetic Acme LLC",
+            vendor_evidence={"state": "grounded"},
             clean_vendor="SyntheticAcmeLLC",
             date_str="2025-01-15",
             date_metadata={"effective_date": "2025-01-15", "expiration_date": "2027-01-15"},
@@ -91,6 +92,23 @@ def test_source_is_immutable_result_is_deterministic_and_duplicate_delivery_is_s
         assert document.result_storage_key == result
 
 
+def test_upload_names_never_assert_a_vendor(tmp_path, monkeypatch):
+    from orin.app.processors import worker
+
+    monkeypatch.setenv("SMALL_LM_ENABLED", "0")
+    monkeypatch.setenv("RFDETR_MODEL_PATH", "")
+    monkeypatch.setattr(worker, "_PRELOADED_INTAKE", None)
+    client = make_app(tmp_path, monkeypatch).test_client()
+    headers = {"Authorization": f"Bearer {login(client)}"}
+    for name in ("dc9f34c2.txt", "2dbabeef-ff42-4fce-bc23-18bc7b40b50c.txt", "Clearshore_MSA_2025.txt"):
+        reply = client.post("/api/v1/upload", headers=headers, content_type="multipart/form-data",
+                            data={"file": (io.BytesIO(b"Regional delivery records are attached."), name)})
+        assert reply.status_code == 201
+        doc = client.get(f"/api/v1/documents/{reply.get_json()['id']}", headers=headers).get_json()
+        assert (doc["status"], doc["vendor"], doc["review_status"]) == ("completed", "Unknown", "needs_review")
+        assert doc["metadata_json"]["vendor_evidence"]["state"] == "none"
+
+
 def test_transient_failure_schedules_retry_and_terminal_failure_does_not(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch)
     import orin.app.processors.worker as worker
@@ -121,11 +139,11 @@ def test_superseded_attempt_cannot_reset_replacement(tmp_path, monkeypatch):
     import orin.app.processors.worker as worker
 
     class SupersededIntake(FakeIntake):
-        def analyze(self, path, vendor_folder):
+        def analyze(self, path, *, original_name=None):
             with app.app_context():
                 job = DocumentJob.query.one()
                 _, self.replacement_token = worker._start_attempt(job, job.document)
-            return super().analyze(path, vendor_folder)
+            return super().analyze(path, original_name=original_name)
 
     intake = SupersededIntake()
     monkeypatch.setattr(worker, "preload_pipeline", lambda: intake)

@@ -13,7 +13,6 @@ from .intake import DocumentIntake, DocumentRecord
 from .ml_model import SmallLMModel
 from .processor import DocumentProcessor
 from .smart_reader import SmartReader
-from .vendors import VendorExtractor
 
 __all__ = [
     "Config",
@@ -22,7 +21,6 @@ __all__ = [
     "DocumentTypeClassifier",
     "DocumentStatusClassifier",
     "DateExtractor",
-    "VendorExtractor",
     "SmallLMModel",
     "SmartReader",
     "DocumentProcessor",
