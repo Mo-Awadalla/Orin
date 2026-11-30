@@ -93,10 +93,17 @@ class DocumentProcessor:
                 metadata = json.load(stream)
         except (OSError, ValueError):
             return False
+        if not isinstance(metadata, dict) or metadata.get("original_filename") != os.path.basename(path):
+            return False
+        if "content_sha256" in metadata:
+            return metadata["content_sha256"] == _sha256(path)
+
+        # Legacy sidecars predate hashes. Require both saved timestamps to match at the original location.
+        file_stat = os.stat(path)
         return (
-            isinstance(metadata, dict)
-            and metadata.get("original_filename") == os.path.basename(path)
-            and metadata.get("content_sha256") == _sha256(path)
+            metadata.get("metadata_location") == sidecar
+            and metadata.get("file_created_timestamp") == datetime.fromtimestamp(file_stat.st_ctime).isoformat()
+            and metadata.get("file_modified_timestamp") == datetime.fromtimestamp(file_stat.st_mtime).isoformat()
         )
 
     def _get_unique_id(self, vendor_name, doc_type):
