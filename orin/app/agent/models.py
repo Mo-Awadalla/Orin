@@ -15,6 +15,7 @@ class State(StrEnum):
 class BlockReason(StrEnum):
     ACCESS_CHANGED = "source_access_changed"
     SUPERSEDED = "source_superseded"
+    MEETING_STARTED = "meeting_started"
 
 
 class AgentTask(db.Model):
@@ -72,11 +73,12 @@ class AgentTask(db.Model):
     def view(self) -> dict:
         result = self.result
         if self.state == State.BLOCKED:
-            text = (
-                "The task was blocked because a newer version of its sources is available."
-                if self.outcome == BlockReason.SUPERSEDED
-                else "The task was blocked because its source access changed."
-            )
+            if self.outcome == BlockReason.MEETING_STARTED:
+                text = "The meeting started before this task could finish."
+            elif self.outcome == BlockReason.SUPERSEDED:
+                text = "The task was blocked because a newer version of its sources is available."
+            else:
+                text = "The task was blocked because its source access changed."
             result = {"text": text, "citations": []}
         return {
             "id": self.id,

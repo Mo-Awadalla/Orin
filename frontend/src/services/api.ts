@@ -3,11 +3,13 @@ export const authTokenStorageKey = "orin_token";
 
 export class ApiError extends Error {
   status: number;
+  readonly code: string | undefined;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -177,7 +179,7 @@ export interface UserPayload {
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: response.statusText }));
-    throw new ApiError(error.error || `HTTP ${response.status}`, response.status);
+    throw new ApiError(error.error || `HTTP ${response.status}`, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   return response.json();
 }
@@ -384,12 +386,19 @@ export async function getReviewQueue(params?: { page?: number; per_page?: number
   return handleResponse<DocumentListResponse>(response);
 }
 
-export type WatchTrigger =
+export type WatchScheduleTrigger =
   | { kind: "on_change" }
   | { kind: "weekly"; weekday: number; time: string; timezone: string };
 
+type MeetingEvent = { title: string; starts_at: string };
+
+export type WatchTrigger = WatchScheduleTrigger
+  | ({ kind: "meeting"; uid_sha256: string; lead_minutes: number } & MeetingEvent);
+
+export type WatchMeetingDraft = { event: MeetingEvent; event_token: string };
+
 export type WatchTimingDraft =
-  | { state: "suggested"; trigger: WatchTrigger }
+  | { state: "suggested"; trigger: WatchScheduleTrigger }
   | { state: "needs_clarification"; message: string };
 
 export type BriefMode = "none" | "propose" | "standing";
@@ -399,19 +408,26 @@ type WatchCoverage =
   | { kind: "complete" | "size_limit" | "access_unavailable" }
   | { kind: "unreadable"; document_ids: number[] };
 
-export interface WatchDefinition {
+interface WatchSources {
   instruction: string;
   source_document_ids: number[];
-  trigger: WatchTrigger;
-  brief_mode?: BriefMode;
-  report_mode?: WatchReportMode;
 }
 
-export interface Watch extends WatchDefinition {
+type WatchDefinition = WatchSources & (
+  | { trigger: WatchScheduleTrigger; brief_mode?: BriefMode; report_mode?: WatchReportMode }
+  | {
+    trigger: { kind: "meeting"; event_token: string; lead_minutes: number };
+    brief_mode: "standing";
+    report_mode: "summary";
+  }
+);
+
+export interface Watch extends WatchSources {
   id: number;
+  trigger: WatchTrigger;
   brief_mode: BriefMode;
   report_mode: WatchReportMode;
-  next_due_at: string;
+  next_due_at: string | null;
   last_checked_at: string | null;
   last_full_coverage_at: string | null;
   coverage: WatchCoverage | null;
@@ -432,6 +448,18 @@ export async function draftWatchTiming(token: string, instruction: string, signa
     signal,
   });
   return handleResponse<WatchTimingDraft>(response);
+}
+
+export async function draftWatchMeeting(token: string, file: File, signal: AbortSignal): Promise<WatchMeetingDraft> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await fetch(`${BASE_URL}/watches/meeting-draft`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: formData,
+    signal,
+  });
+  return handleResponse<WatchMeetingDraft>(response);
 }
 
 export async function createWatch(token: string, key: string, definition: WatchDefinition): Promise<{ existed: boolean }> {

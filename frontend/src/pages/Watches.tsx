@@ -5,12 +5,17 @@ import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
 import WatchHistory, { type BriefApproval, type WatchChangeAttempt, type WatchChangeTarget } from "./WatchHistory";
 import {
-  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, draftWatchTiming, forgetWatchResolution, listDocuments, listWatches, revokeWatch,
-  type BriefMode, type Document, type Watch, type WatchQuestion, type WatchReportMode, type WatchTimingDraft, type WatchTrigger,
+  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, draftWatchMeeting, draftWatchTiming, forgetWatchResolution, listDocuments, listWatches, revokeWatch,
+  type BriefMode, type Document, type Watch, type WatchMeetingDraft, type WatchQuestion, type WatchReportMode, type WatchScheduleTrigger, type WatchTimingDraft, type WatchTrigger,
 } from "../services/api";
 
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const sourceLimit = 16;
+const maxMeetingLead = 10_080;
+const meetingDateFormat = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  hourCycle: "h23", timeZone: "UTC",
+});
 const fieldClass = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus-visible:outline-2 focus-visible:outline-brand-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white";
 const selectClass = `${fieldClass} [color-scheme:light] dark:[color-scheme:dark]`;
 const panelClass = "min-w-0 rounded-xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]";
@@ -36,6 +41,7 @@ const briefPermissions: Record<BriefMode, { label: string; description: string }
   },
 };
 const reportModes: Record<WatchReportMode, string> = { summary: "Summary", open_items: "Open items only" };
+const meetingBriefPermission = "Create and update automatically";
 
 type WatchOutput =
   | { reportMode: "summary"; briefMode: BriefMode }
@@ -43,12 +49,15 @@ type WatchOutput =
 
 const defaultOutput: WatchOutput = { reportMode: "summary", briefMode: "none" };
 
+type ReviewedTiming =
+  | { kind: "regular"; trigger: WatchScheduleTrigger; output: WatchOutput }
+  | { kind: "meeting"; draft: WatchMeetingDraft; leadMinutes: number };
+
 type Review = {
   key: string;
   instruction: string;
   sources: readonly Document[];
-  trigger: WatchTrigger;
-  output: WatchOutput;
+  timing: ReviewedTiming;
 };
 
 type Setup =
@@ -62,9 +71,18 @@ type TimingDraft =
   | { state: "manual" | "loading" | "instruction_changed" }
   | { state: "error"; message: string };
 
-function timing(trigger: WatchTrigger) {
+type MeetingImport =
+  | { state: "empty" | "loading" }
+  | { state: "error"; message: string }
+  | { state: "ready"; draft: WatchMeetingDraft };
+
+function timing(trigger: WatchScheduleTrigger) {
   return trigger.kind === "on_change" ? "When a selected source changes"
     : `Every ${weekdays[trigger.weekday]} at ${trigger.time} (${trigger.timezone})`;
+}
+
+function MeetingTime({ instant }: { instant: string }) {
+  return <time dateTime={instant}>{meetingDateFormat.format(new Date(instant))} UTC</time>;
 }
 
 function message(error: unknown, fallback: string) {
@@ -81,6 +99,8 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   const [timingDraft, setTimingDraft] = useState<TimingDraft>({ state: "manual" });
   const { kind, weekday, time, timezone } = manualTiming;
   const timingReady = timingDraft.state === "manual";
+  const [meetingImport, setMeetingImport] = useState<MeetingImport>({ state: "empty" });
+  const [meetingLead, setMeetingLead] = useState("");
   const [output, setOutput] = useState<WatchOutput>(defaultOutput);
   const { reportMode, briefMode } = output;
   const [setup, setSetup] = useState<Setup>({ state: "edit" });
@@ -94,6 +114,8 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   const [loadingSources, setLoadingSources] = useState(true);
   const instructionInput = useRef<HTMLTextAreaElement>(null);
   const timingRequest = useRef<AbortController | null>(null);
+  const meetingRequest = useRef<AbortController | null>(null);
+  const meetingFileInput = useRef<HTMLInputElement>(null);
   const timingInput = useRef<HTMLSelectElement>(null);
   const focusTiming = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
@@ -102,11 +124,17 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   useEffect(() => {
     const previous = previousStage.current;
     previousStage.current = setup.state;
-    if (setup.state === "edit" && previous !== "edit") instructionInput.current?.focus();
+    if (setup.state === "edit" && previous !== "edit") {
+      if (meetingImport.state === "error") meetingFileInput.current?.focus();
+      else instructionInput.current?.focus();
+    }
     if (setup.state === "review" && previous === "edit") reviewHeading.current?.focus();
-  }, [setup.state]);
+  }, [meetingImport.state, setup.state]);
 
-  useEffect(() => () => timingRequest.current?.abort(), []);
+  useEffect(() => () => {
+    timingRequest.current?.abort();
+    meetingRequest.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (timingReady && focusTiming.current) {
@@ -157,6 +185,33 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     }
   }
 
+  function clearMeeting() {
+    meetingRequest.current?.abort();
+    meetingRequest.current = null;
+    setMeetingImport({ state: "empty" });
+    setMeetingLead("");
+  }
+
+  async function importMeeting(file: File) {
+    meetingRequest.current?.abort();
+    const request = new AbortController();
+    meetingRequest.current = request;
+    setMeetingImport({ state: "loading" });
+    setError("");
+    setNotice("");
+    try {
+      const draft = await draftWatchMeeting(token, file, request.signal);
+      if (!request.signal.aborted) setMeetingImport({ state: "ready", draft });
+    } catch (error) {
+      if (!request.signal.aborted) setMeetingImport({
+        state: "error",
+        message: error instanceof ApiError ? error.message : "Unable to import the calendar file. Choose a file to try again.",
+      });
+    } finally {
+      if (meetingRequest.current === request) meetingRequest.current = null;
+    }
+  }
+
   function keepCompatibleOutput(next: WatchTrigger["kind"]) {
     setOutput((current) => (next === "on_change" && current.reportMode === "open_items")
       || (next === "weekly" && current.briefMode === "standing") ? defaultOutput : current);
@@ -164,13 +219,15 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
 
   function changeTiming(fields: Partial<TimingFields>) {
     setManualTiming((current) => ({ ...current, ...fields }));
-    if (fields.kind) keepCompatibleOutput(fields.kind);
+    if (fields.kind) {
+      if (kind === "meeting" && fields.kind !== "meeting") clearMeeting();
+      keepCompatibleOutput(fields.kind);
+    }
   }
 
-  function applySuggestedTiming(trigger: WatchTrigger) {
-    keepCompatibleOutput(trigger.kind);
+  function applySuggestedTiming(trigger: WatchScheduleTrigger) {
+    changeTiming(trigger);
     focusTiming.current = true;
-    setManualTiming((current) => ({ ...current, ...trigger }));
     setTimingDraft({ state: "manual" });
   }
 
@@ -198,6 +255,22 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
         return;
       }
     }
+    let timing: ReviewedTiming;
+    if (kind === "meeting") {
+      if (meetingImport.state !== "ready" || meetingRequest.current) return;
+      const leadMinutes = Number(meetingLead);
+      if (!Number.isInteger(leadMinutes) || leadMinutes < 1 || leadMinutes > maxMeetingLead) {
+        setError("Enter a whole number from 1 to 10,080 for the meeting lead time.");
+        return;
+      }
+      timing = { kind, draft: meetingImport.draft, leadMinutes };
+    } else {
+      timing = {
+        kind: "regular",
+        trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: timezone.trim() },
+        output,
+      };
+    }
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -206,8 +279,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     setSetup({ state: "review", review: {
       key,
       instruction: instruction.trim(), sources: selected,
-      trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: timezone.trim() },
-      output,
+      timing,
     } });
   }
 
@@ -218,14 +290,28 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     setSetup({ state: "saving", review });
     let existed: boolean;
     try {
-      ({ existed } = await createWatch(token, review.key, {
-        instruction: review.instruction, source_document_ids: review.sources.map(({ id }) => id),
-        trigger: review.trigger,
-        brief_mode: review.output.briefMode,
-        report_mode: review.output.reportMode,
+      const details = { instruction: review.instruction, source_document_ids: review.sources.map(({ id }) => id) };
+      const { timing } = review;
+      ({ existed } = await createWatch(token, review.key, timing.kind === "meeting" ? {
+        ...details,
+        trigger: { kind: "meeting", event_token: timing.draft.event_token, lead_minutes: timing.leadMinutes },
+        brief_mode: "standing",
+        report_mode: "summary",
+      } : {
+        ...details,
+        trigger: timing.trigger,
+        brief_mode: timing.output.briefMode,
+        report_mode: timing.output.reportMode,
       }));
     } catch (error) {
-      if (error instanceof ApiError && error.status < 500) {
+      if (error instanceof ApiError && error.code === "meeting_draft_invalid" && review.timing.kind === "meeting") {
+        setMeetingImport({ state: "error", message: error.message });
+        setSetup({ state: "edit" });
+        if (setup.state === "uncertain") {
+          setError("Orin could not confirm whether this watch started. Check Your watches before trying again.");
+          await onChange();
+        }
+      } else if (error instanceof ApiError && error.status < 500) {
         setSetup({ state: "review", review });
         setError(error.message);
       } else {
@@ -239,10 +325,13 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     setTimingDraft({ state: "manual" });
     setSelected([]);
     setOutput(defaultOutput);
+    if (review.timing.kind === "meeting") clearMeeting();
     setSetup({ state: "edit" });
     setNotice(existed ? "This watch was already confirmed. Check its current status." : "Watch started.");
     await onChange();
   }
+
+  const reviewedTiming = setup.state === "edit" ? undefined : setup.review.timing;
 
   return (
     <section className={panelClass} aria-labelledby="watch-setup-title">
@@ -316,9 +405,13 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
             <label className="grid gap-1.5 text-sm font-medium">
               When should Orin check?
               <select ref={timingInput} className={selectClass} value={kind}
-                onChange={(e) => changeTiming({ kind: e.target.value === "weekly" ? "weekly" : "on_change" })}>
+                onChange={(e) => {
+                  const value = e.target.value;
+                  changeTiming({ kind: value === "weekly" || value === "meeting" ? value : "on_change" });
+                }}>
                 <option value="on_change">When a selected source changes</option>
                 <option value="weekly">Every week</option>
+                <option value="meeting">Prepare for a meeting</option>
               </select>
             </label>
             {kind === "weekly" && <div className="grid gap-3 sm:grid-cols-3">
@@ -334,6 +427,35 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
                 <input className={fieldClass} required value={timezone} onChange={(e) => changeTiming({ timezone: e.target.value })} />
               </label>
             </div>}
+            {kind === "meeting" && <fieldset className="min-w-0 space-y-3">
+              <legend className="text-sm font-medium">Meeting details</legend>
+              <p id="meeting-calendar-help" className={muted}>Import an .ics file for one meeting. Orin does not sync calendar changes.</p>
+              <label className={`${secondary} inline-flex cursor-pointer focus-within:outline-2 focus-within:outline-brand-500`}>
+                <input ref={meetingFileInput} className="sr-only" type="file" accept=".ics,text/calendar" aria-describedby="meeting-calendar-help"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    e.currentTarget.value = "";
+                    if (file) void importMeeting(file);
+                  }} />
+                {meetingImport.state === "ready" ? "Replace .ics file" : "Choose .ics file"}
+              </label>
+              <div role="status" className={muted}>
+                {meetingImport.state === "loading" && "Importing calendar file…"}
+                {meetingImport.state === "ready" && <>
+                  <p className="font-medium text-gray-900 wrap-anywhere dark:text-white">{meetingImport.draft.event.title}</p>
+                  <p>Meeting start <MeetingTime instant={meetingImport.draft.event.starts_at} /></p>
+                </>}
+              </div>
+              {meetingImport.state === "error" && <p role="alert" className="text-sm text-error-700 wrap-anywhere dark:text-error-300">
+                {meetingImport.message}
+              </p>}
+              <label className="grid gap-1.5 text-sm font-medium">
+                Minutes before the meeting
+                <input className={fieldClass} type="number" min={1} max={maxMeetingLead} step={1} required
+                  value={meetingLead} onChange={(e) => setMeetingLead(e.target.value)} aria-describedby="meeting-lead-help" />
+              </label>
+              <p id="meeting-lead-help" className={muted}>Enter 1 to 10,080 minutes. If that time has passed, the watch is due when you confirm.</p>
+            </fieldset>}
             {kind === "weekly" && <label className="grid gap-1.5 text-sm font-medium">
               Report mode
               <select className={selectClass} value={reportMode} onChange={(e) => {
@@ -345,7 +467,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
                 <option value="open_items">{reportModes.open_items}</option>
               </select>
             </label>}
-            <div className="grid gap-1.5">
+            {kind !== "meeting" && <div className="grid gap-1.5">
               <label htmlFor="watch-brief-mode" className="text-sm font-medium">Private brief permission</label>
               <select id="watch-brief-mode" className={`${selectClass} disabled:opacity-50`} value={briefMode}
                 disabled={reportMode === "open_items"}
@@ -364,11 +486,11 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               {kind === "weekly" && <p id="weekly-brief-permission" className={muted}>
                 {reportMode === "open_items"
                   ? "An open-items digest cannot replace or propose changes to your private brief."
-                  : "Automatic replacement is available only for watches that run when a source changes."}
+                  : "Weekly watches need your approval before replacing a private brief."}
               </p>}
-            </div>
+            </div>}
           </>}
-          <div><Button size="sm" disabled={!timingReady}>Review watch</Button></div>
+          <div><Button size="sm" disabled={!timingReady || (kind === "meeting" && meetingImport.state !== "ready")}>Review watch</Button></div>
         </form>
       ) : (
         <div className="mt-4 space-y-4">
@@ -378,18 +500,40 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
             <div><dt className="font-medium">Sources</dt><dd className="mt-1"><ul className="list-disc space-y-1 pl-5">
               {setup.review.sources.map((doc) => <li key={doc.id} className="wrap-anywhere">{doc.original_name} #{doc.id}</li>)}
             </ul></dd></div>
-            <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(setup.review.trigger)}</dd></div>
-            {setup.review.output.reportMode === "open_items" ? <div>
-              <dt className="font-medium">Report mode: {reportModes.open_items}</dt>
-              <dd className="mt-1">The digest contains only cited quotes for open items. Orin asks for your decision when status is unclear and stays quiet when none are open.</dd>
-            </div> : <div><dt className="font-medium">Allowed responses</dt><dd className="mt-1">Report a finding, ask you a question, or stay quiet.</dd></div>}
-            <div>
-              <dt className="font-medium">Private brief permission: {briefPermissions[setup.review.output.briefMode].label}</dt>
-              <dd className="mt-1 space-y-1">
-                <p>{briefPermissions[setup.review.output.briefMode].description}</p>
-                <p>Orin cannot edit source documents or another watch, or send external messages.</p>
-              </dd>
-            </div>
+            {reviewedTiming?.kind === "meeting" ? <>
+              <div><dt className="font-medium">Meeting</dt><dd className="mt-1 wrap-anywhere">{reviewedTiming.draft.event.title}</dd></div>
+              <div><dt className="font-medium">Meeting start</dt>
+                <dd className="mt-1"><MeetingTime instant={reviewedTiming.draft.event.starts_at} /></dd>
+              </div>
+              <div><dt className="font-medium">Start preparing</dt>
+                <dd className="mt-1">
+                  <MeetingTime instant={new Date(Date.parse(reviewedTiming.draft.event.starts_at) - reviewedTiming.leadMinutes * 60_000).toISOString()} />
+                  <p className={muted}>Lead time: {reviewedTiming.leadMinutes} {reviewedTiming.leadMinutes === 1 ? "minute" : "minutes"}</p>
+                </dd>
+              </div>
+              <div><dt className="font-medium">Standing private brief authority</dt>
+                <dd className="mt-1 space-y-1">
+                  <p>Orin may create your private meeting brief from the selected sources and replace it without asking if those sources materially change before the meeting starts. Orin may ask you a question when it needs clarification.</p>
+                  <p>Orin cannot edit source documents or another watch, or send external messages.</p>
+                </dd>
+              </div>
+              <div><dt className="font-medium">Calendar scope</dt>
+                <dd className="mt-1">This import covers only this meeting. Calendar changes do not sync. Revoke the watch if the meeting is moved or cancelled.</dd>
+              </div>
+            </> : reviewedTiming && <>
+              <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(reviewedTiming.trigger)}</dd></div>
+              {reviewedTiming.output.reportMode === "open_items" ? <div>
+                <dt className="font-medium">Report mode: {reportModes.open_items}</dt>
+                <dd className="mt-1">The digest contains only cited quotes for open items. Orin asks for your decision when status is unclear and stays quiet when none are open.</dd>
+              </div> : <div><dt className="font-medium">Allowed responses</dt><dd className="mt-1">Report a finding, ask you a question, or stay quiet.</dd></div>}
+              <div>
+                <dt className="font-medium">Private brief permission: {briefPermissions[reviewedTiming.output.briefMode].label}</dt>
+                <dd className="mt-1 space-y-1">
+                  <p>{briefPermissions[reviewedTiming.output.briefMode].description}</p>
+                  <p>Orin cannot edit source documents or another watch, or send external messages.</p>
+                </dd>
+              </div>
+            </>}
             <div><dt className="font-medium">Recipient</dt><dd className="mt-1">Only you, in Orin.</dd></div>
           </dl>
           <div className="flex flex-wrap gap-2">
@@ -399,6 +543,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
                 setTimingDraft({ state: "manual" });
                 setSelected([]);
                 setOutput(defaultOutput);
+                if (setup.review.timing.kind === "meeting") clearMeeting();
               }
               setSetup({ state: "edit" });
               setError("");
@@ -537,10 +682,13 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
           : <ul className="mt-3 divide-y divide-gray-200 dark:divide-gray-800">
             {watches.map((watch) => <li key={watch.id} className="space-y-2 py-4">
               <p className="text-sm font-semibold whitespace-pre-wrap wrap-anywhere">{watch.instruction}</p>
-              <p className={muted}>{timing(watch.trigger)}</p>
+              {watch.trigger.kind === "meeting" ? <>
+                <p className={`${muted} wrap-anywhere`}>Meeting: {watch.trigger.title}</p>
+                <p className={muted}>Meeting start <MeetingTime instant={watch.trigger.starts_at} /></p>
+              </> : <p className={muted}>{timing(watch.trigger)}</p>}
               {watch.report_mode === "open_items" && <p className={muted}>Report mode: {reportModes.open_items}</p>}
               <p className={`${muted} wrap-anywhere`}>Source IDs {watch.source_document_ids.map((id) => `#${id}`).join(", ")}</p>
-              <p className={muted}>Private brief permission: {briefPermissions[watch.brief_mode].label}</p>
+              <p className={muted}>Private brief permission: {watch.trigger.kind === "meeting" ? meetingBriefPermission : briefPermissions[watch.brief_mode].label}</p>
               {watch.revoked_at ? <p className={muted}>Revoked</p> : <>
                 <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
                 {watch.last_checked_at && <p className={muted}>Last recorded check <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
@@ -553,7 +701,9 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
                 {watch.last_full_coverage_at && watch.last_full_coverage_at !== watch.last_checked_at && <p className={muted}>
                   All selected sources were last readable at <time dateTime={watch.last_full_coverage_at}>{new Date(watch.last_full_coverage_at).toLocaleString()}</time>
                 </p>}
-                <p className={muted}>Next check <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time></p>
+                {watch.next_due_at === null ? <p className={muted}>Schedule complete. No more checks.</p>
+                  : <p className={muted}>Next check {watch.trigger.kind === "meeting" ? <MeetingTime instant={watch.next_due_at} />
+                    : <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time>}</p>}
                 <button type="button" className={secondary} disabled={revoking === watch.id}
                   aria-expanded={openHistory === watch.id} aria-controls={openHistory === watch.id ? `watch-history-${watch.id}` : undefined}
                   onClick={() => setOpenHistory((open) => open === watch.id ? null : watch.id)}>

@@ -30,7 +30,19 @@ from .protocol import (
     render_tool,
 )
 from .provider import Provider, ProviderError
-from .tasks import Lease, TaskScope, claim, lock_claim, renew_lease, retry_weekly_failure, verified_evidence
+from .tasks import (
+    Lease,
+    TaskScope,
+    claim,
+    lock_claim,
+    meeting_work_at,
+    renew_lease,
+    retry_weekly_failure,
+    verified_evidence,
+)
+
+_MEETING_UPDATE_TOOLS = [tool for tool in BRIEF_TOOLS if tool["function"]["name"] != "finish"]
+_MEETING_INITIAL_TOOLS = [tool for tool in _MEETING_UPDATE_TOOLS if tool["function"]["name"] != "quiet"]
 
 
 @dataclass(frozen=True)
@@ -46,7 +58,7 @@ def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
     }
 
 
-def _messages(task: AgentTask, evidence: Evidence, open_items: bool) -> list[dict]:
+def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bool) -> list[dict]:
     issued = _issued(task, evidence)
     texts = evidence.read({
         turn["ref"]: issued[turn["ref"]] for turn in task.turns if turn["tool"] == "read_passage"
@@ -60,6 +72,11 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool) -> list[dic
             "mark it uncertain; the owner will decide for this digest. Do not use ask_user for that decision. "
             "Use an empty items list if the passages contain no relevant items."
         )
+    elif meeting:
+        instructions += (
+            "In propose_private_brief, cite document claims with exact quotes from passages you read. "
+            "Distinguish what the sources say from your conclusions. "
+        )
     else:
         instructions += SUMMARY_INSTRUCTIONS
     if evidence.comparison is not None:
@@ -68,13 +85,24 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool) -> list[dic
             "excluded items, even to explain an omission, unless the user asks for that explanation. "
             "Quote source values or document text, not generated field labels."
         )
-        if not open_items:
+        if not open_items and (not meeting or "before" in evidence.comparison):
             instructions += " Before using quiet, read relevant passages from each snapshot."
         if "before" in evidence.comparison:
             instructions += (
                 " This task follows a change observation. Search and read the before and after passages, "
                 "and cite both versions in any change report. Prefix a search with 'before:' or 'after:' to "
                 "search only that version, or use the prefix alone to browse."
+            )
+            if meeting:
+                instructions += (
+                    " Use propose_private_brief for the full replacement brief if the change matters. "
+                    "Otherwise use quiet after reading both versions."
+                )
+        elif meeting:
+            instructions += (
+                " This is initial preparation for a meeting. Search and read the after snapshot. "
+                "Use propose_private_brief for the initial private brief. Include commitments, decisions "
+                "needed and unknowns supported by the evidence; do not describe this as a change report."
             )
         else:
             instructions += " This task follows a weekly observation. Search and read its after snapshot."
@@ -107,12 +135,16 @@ def _admit(lease: Lease, model: str) -> Admission | None:
             task.release(State.FAILED, "budget_exhausted")
             return None
         open_items = scope.watch is not None and scope.watch.report_mode == ReportMode.OPEN_ITEMS
+        meeting = scope.watch is not None and scope.watch.trigger["kind"] == "meeting"
         tools = OPEN_ITEM_TOOLS if open_items else TOOLS
         if proposal_mode(scope.watch, scope.run) != BriefMode.NONE:
             tools = BRIEF_TOOLS
+            if meeting:
+                assert evidence.comparison is not None
+                tools = _MEETING_UPDATE_TOOLS if "before" in evidence.comparison else _MEETING_INITIAL_TOOLS
         payload = encode({
             "model": model,
-            "messages": _messages(task, evidence, open_items),
+            "messages": _messages(task, evidence, open_items, meeting),
             "tools": tools,
             "tool_choice": "required",
             "parallel_tool_calls": False,
@@ -167,6 +199,7 @@ def _verified_citations(task: AgentTask, evidence: Evidence, citations: tuple[Ci
 def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> None:
     task = scope.task
     open_items = scope.watch is not None and scope.watch.report_mode == ReportMode.OPEN_ITEMS
+    meeting = scope.watch is not None and scope.watch.trigger["kind"] == "meeting"
     if isinstance(action, ReportOpenItems):
         tool = "report_open_items"
         citations = _verified_citations(task, evidence, action.items) if open_items else None
@@ -192,22 +225,31 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
             if proposal_mode(scope.watch, scope.run) == BriefMode.NONE:
                 _reject(task, step, tool)
                 return
+        elif meeting:
+            _reject(task, step, tool)
+            return
         citations = _verified_citations(task, evidence, action.citations) if not open_items else None
         if citations is None:
             _reject(task, step, tool)
             return
-        task.result = {"text": action.text, "citations": citations}
-        task.release(State.COMPLETED, "finished")
-        _record(task, step, tool, "completed")
         if isinstance(action, ProposePrivateBrief):
             assert scope.run is not None and scope.watch is not None
             proposal = BriefAction(run_id=scope.run.id)
-            db.session.add(proposal)
+            accepted_at = meeting_work_at(scope) if meeting else None
+            if meeting and accepted_at is None:
+                return
             if scope.watch.brief_mode == BriefMode.STANDING:
-                apply_replacement(scope.run, proposal, "standing")
+                applied = apply_replacement(scope.run, proposal, "standing", accepted_at=accepted_at)
+                if meeting and not applied:
+                    _reject(task, step, tool)
+                    return
+            db.session.add(proposal)
+        task.result = {"text": action.text, "citations": citations}
+        task.release(State.COMPLETED, "finished")
+        _record(task, step, tool, "completed")
         return
     if isinstance(action, Quiet):
-        if open_items:
+        if open_items or (meeting and (evidence.comparison is None or "before" not in evidence.comparison)):
             _reject(task, step, "quiet")
             return
         if evidence.comparison is not None:
@@ -216,6 +258,8 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
             if seen != evidence.comparison.keys():
                 _reject(task, step, "quiet")
                 return
+        if meeting and meeting_work_at(scope) is None:
+            return
         task.release(State.COMPLETED, "quiet")
         _record(task, step, "quiet", "completed")
         return
@@ -237,6 +281,8 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         else:
             _append_turn(task, step, tool, ref=action.ref)
     elif isinstance(action, AskUser):
+        if meeting and meeting_work_at(scope) is None:
+            return
         _append_turn(task, step, tool, "waiting", id=uuid4().hex, text=action.question, answer=None)
         task.release(State.WAITING)
 

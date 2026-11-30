@@ -211,6 +211,27 @@ same task, rechecks source access and freshness, and stays within the task's
 model call budget.
 The upgrade preserves a weekly retry already scheduled by the old worker.
 
+To prepare a private pre-meeting brief, choose **Prepare for a meeting** and
+import an `.ics` file. Importing previews the event without starting a watch.
+Choose the documents and how many minutes before the meeting to begin, then
+review and confirm. Orin may update that private brief when the selected
+sources materially change. Identical checks stay quiet. The watch stops
+preparing at meeting start. It does not send to attendees or edit documents.
+
+Use a file of at most 64 KiB with one timed event. Prefer a UTC export.
+An IANA timezone is supported if the local time is unambiguous and the file
+does not redefine that timezone. Recurrence rules, all-day events, floating
+times and cancelled events are not accepted. The import is not a subscription.
+Reimporting the same event does not start a second watch. Reimporting changed
+details does not move the original schedule. Revoke the original watch if it
+no longer applies.
+
+Roll back the calendar migration only if no meeting watches have been
+confirmed. It refuses to downgrade a database with meeting watches, including
+expired or revoked ones. Older releases cannot interpret those watches.
+Use a compatible release or restore a pre-calendar backup. Downgrade does
+not silently discard watch history.
+
 For an unresolved-only weekly digest, choose **Open items only** or set
 `report_mode` to `open_items` in the watch definition. The default `summary`
 keeps the ordinary report format. Open-item digests do not update a brief.

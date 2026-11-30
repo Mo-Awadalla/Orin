@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy import func, select
 
 from ..extensions import db
@@ -7,6 +9,8 @@ from .models import BriefAction, BriefMode, Watch, WatchRun
 def proposal_mode(watch: Watch | None, run: WatchRun | None) -> BriefMode:
     if watch is None or run is None or watch.revoked_at is not None or run.brief_base_revision is None:
         return BriefMode.NONE
+    if watch.trigger["kind"] == "meeting":
+        return BriefMode.STANDING if watch.brief_mode == BriefMode.STANDING else BriefMode.NONE
     if watch.brief_mode == BriefMode.PROPOSE:
         return BriefMode.PROPOSE
     if watch.brief_mode == BriefMode.STANDING and watch.trigger["kind"] == "on_change":
@@ -20,14 +24,16 @@ def latest_revision(watch_id: int) -> int:
     ).where(WatchRun.watch_id == watch_id)) or 0
 
 
-def apply_replacement(run: WatchRun, action: BriefAction, authority: str) -> bool:
+def apply_replacement(
+    run: WatchRun, action: BriefAction, authority: str, *, accepted_at: datetime | None = None,
+) -> bool:
     """The caller holds the watch lock and has verified current evidence."""
     revision = latest_revision(run.watch_id)
     if run.brief_base_revision != revision:
         return False
     action.revision = revision + 1
     action.authority = authority
-    action.applied_at = func.clock_timestamp()
+    action.applied_at = accepted_at if accepted_at is not None else func.clock_timestamp()
     return True
 
 

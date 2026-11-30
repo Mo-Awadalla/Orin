@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -29,6 +30,8 @@ QUESTION = "Which deadline applies here? Reference ALOC-2941."
 ANSWER = "Use the revised deadline."
 WATCH_CHANGE = "Tell me when the filing decision changes."
 WATCH_BRIEF = "Prepare the filing decision brief."
+MEETING_BRIEF = "Prepare the private meeting brief."
+HELD_MEETING_BRIEF = "Prepare the private meeting brief after a delayed provider response."
 WATCH_DIGEST = "Give me a Friday digest of unresolved items."
 REVIEWED_DIGEST = "Prepare a reviewed list of unresolved filing items."
 OPEN_ITEM = "The filing cover sheet still needs a signature."
@@ -112,6 +115,25 @@ def provider(monkeypatch):
                 tool, args = "read_passage", {"ref": "a" * 64}
             elif goal == "Try quiet without evidence":
                 tool, args = "quiet", {}
+            elif goal in (MEETING_BRIEF, HELD_MEETING_BRIEF):
+                passages = {row["ref"]: row for row in results if "text" in row}
+                if not results:
+                    tool, args = "search_documents", {"query": "filing decision"}
+                elif unread := next((row for row in results[0]["results"] if row["ref"] not in passages), None):
+                    tool, args = "read_passage", {"ref": unread["ref"]}
+                else:
+                    citations = [{
+                        "ref": ref, "quote": next(note for note in (PREVIOUS_DECISION, CURRENT_DECISION)
+                                                 if note in row["text"]),
+                    } for ref, row in passages.items()]
+                    if goal == HELD_MEETING_BRIEF:
+                        in_flight.set()
+                        if not release.wait(15):
+                            self.send_error(504)
+                            return
+                    tool, args = "propose_private_brief", {
+                        "text": " ".join(item["quote"] for item in citations), "citations": citations,
+                    }
             elif goal in (WATCH_CHANGE, WATCH_BRIEF):
                 passages = {row["ref"]: row for row in results if "text" in row}
                 cited = {}
@@ -1168,6 +1190,248 @@ def test_watch_confirmation_reuses_only_the_reviewed_definition(agent_app):
     replay = client.post(url, headers=headers, json=definition)
     assert replay.status_code == 200 and replay.json["id"] == watch_id
     assert client.get(f"{url}/{watch_id}/runs", headers=owner).status_code == 404
+
+
+def _meeting_file(start, *, uid="brief-1@example.test", extra="", start_params=""):
+    return ("\r\n".join((
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Orin//Fictional test//EN", "BEGIN:VEVENT",
+        f"UID:{uid}", "DTSTAMP:20261201T120000Z", f"DTSTART{start_params}:{start}", "SUMMARY:Orin meeting",
+        extra, "END:VEVENT", "END:VCALENDAR", "",
+    )).replace("\r\n\r\n", "\r\n")).encode()
+
+
+def _meeting_preview(client, headers, content):
+    return client.post("/api/v1/watches/meeting-draft", headers=headers, data={"file": (BytesIO(content), "demo.ics")})
+
+
+def _meeting_definition(preview, document_id, **overrides):
+    return {
+        "instruction": MEETING_BRIEF, "source_document_ids": [document_id], "confirmed": True,
+        "trigger": {"kind": "meeting", "event_token": preview["event_token"], "lead_minutes": 2},
+        "brief_mode": "standing", **overrides,
+    }
+
+
+def test_meeting_import_does_not_start_watch_and_confirmation_dedupes_uid(agent_app):
+    client, owner, peer, doc, _ = agent_app
+    url = "/api/v1/watches"
+    starts = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0)
+    value = starts.strftime("%Y%m%dT%H%M%SZ")
+    content = _meeting_file(value, extra="ATTENDEE:mailto:other@example.test\r\nDESCRIPTION:Private notes")
+    assert _meeting_preview(client, {}, content).status_code == 401
+    preview = _meeting_preview(client, owner, content)
+    assert preview.status_code == 200, preview.json
+    assert set(preview.json) == {"event", "event_token"}
+    assert preview.json["event"]["title"] == "Orin meeting"
+    assert datetime.fromisoformat(preview.json["event"]["starts_at"]) == starts
+    assert "Private notes" not in preview.get_data(as_text=True)
+    for invalid in (
+        _meeting_file(value, extra="STATUS:CANCELLED"),
+        _meeting_file(value, extra="RRULE:FREQ=WEEKLY"),
+        _meeting_file(value, extra="DTSTART:20271201T120000Z"),
+        _meeting_file("20271201", start_params=";VALUE=DATE"),
+        _meeting_file("20271201T120000"),
+        _meeting_file("20301103T013000", start_params=";TZID=America/New_York"),
+        _meeting_file("20261201T120000Z", uid="x" * (64 * 1024)),
+    ):
+        assert _meeting_preview(client, owner, invalid).status_code in (400, 413)
+    assert client.get(url, headers=owner).json == {"watches": []}
+
+    definition = _meeting_definition(preview.json, doc)
+    assert client.post(url, headers=peer, json=definition).status_code == 400
+    assert client.post(url, headers=owner, json={**definition, "confirmed": False}).status_code == 400
+    assert client.post(url, headers=owner, json={**definition, "brief_mode": "none"}).status_code == 400
+    assert client.post(url, headers=owner, json={
+        **definition, "source_document_ids": [2_147_483_647],
+    }).status_code == 404
+
+    barrier = threading.Barrier(2)
+
+    def confirm():
+        barrier.wait(timeout=3)
+        return client.application.test_client().post(
+            url, headers={**owner, "Idempotency-Key": str(uuid4())}, json=definition,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(confirm), pool.submit(confirm)
+        first, second = a.result(timeout=5), b.result(timeout=5)
+    assert sorted((first.status_code, second.status_code)) == [200, 201]
+    watch_id = first.json["id"]
+    assert second.json["id"] == watch_id
+    watch, = client.get(url, headers=owner).json["watches"]
+    assert datetime.fromisoformat(watch["next_due_at"]) == starts - timedelta(minutes=2)
+    assert watch["trigger"]["title"] == "Orin meeting" and "event_token" not in watch["trigger"]
+    assert client.get(f"{url}/{watch_id}/runs", headers=peer).status_code == 404
+    later = _meeting_preview(client, owner, _meeting_file((starts + timedelta(hours=1)).strftime("%Y%m%dT%H%M%SZ")))
+    assert later.status_code == 200, later.json
+    assert client.post(url, headers=owner, json=_meeting_definition(later.json, doc)).status_code == 409
+    assert client.post(f"{url}/{watch_id}/revoke", headers=owner).status_code == 204
+    replay = client.post(url, headers=owner, json=definition)
+    assert replay.status_code == 200 and replay.json["id"] == watch_id
+    assert client.get(url, headers=owner).json["watches"][0]["revoked_at"] is not None
+
+
+def test_meeting_prepares_one_private_brief_and_replaces_it_for_material_changes(agent_app, provider):
+    from orin.app.watches.models import Watch
+    from orin.app.watches.worker import _work_once
+
+    client, owner, peer, doc, _ = agent_app
+    document_url = f"/api/v1/documents/{doc}"
+    url = "/api/v1/watches"
+    starts = (datetime.now(timezone.utc) + timedelta(seconds=95)).replace(microsecond=0)
+    assert client.patch(document_url, headers=owner, json={"review_notes": PREVIOUS_DECISION}).status_code == 200
+    preview = _meeting_preview(client, owner, _meeting_file(starts.strftime("%Y%m%dT%H%M%SZ")))
+    created = client.post(url, headers=owner, json=_meeting_definition(preview.json, doc))
+    assert created.status_code == 201, created.json
+    watch_id = created.json["id"]
+    history = f"{url}/{watch_id}/runs"
+
+    def poll():
+        with client.application.app_context():
+            assert _work_once()
+        return client.get(history, headers=owner).json["runs"]
+
+    def make_due():
+        with client.application.app_context(), db.session.begin():
+            db.session.get(Watch, watch_id).next_due_at = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+
+    ready = threading.Barrier(2)
+
+    def observe_due_slot(_):
+        with client.application.app_context():
+            ready.wait(timeout=3)
+            return _work_once()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(observe_due_slot, range(2))) == [False, True]
+    initial, = client.get(history, headers=owner).json["runs"]
+    assert datetime.fromisoformat(initial["scheduled_for"]) == starts - timedelta(minutes=2)
+    initial_id = initial["task_id"]
+    assert initial_id
+    make_due()
+    assert [row["task_id"] for row in poll()] == [initial_id]
+    with worker():
+        finished = wait_for(client, owner, initial_id, "completed")
+        assert finished["result"]["text"] == PREVIOUS_DECISION
+        initial, = client.get(history, headers=owner).json["runs"]
+        assert initial["brief_action"]["revision"] == 1 and initial["brief_action"]["current"]
+        assert client.get(f"{TASKS}/{initial_id}", headers=peer).status_code == 404
+        assert client.patch(document_url, headers=owner, json={"review_notes": CURRENT_DECISION}).status_code == 200
+        make_due()
+        latest, old = poll()
+        assert old["task_id"] == initial_id and latest["task_id"] != initial_id
+        new_id = latest["task_id"]
+        update_result = wait_for(client, owner, new_id, "completed")["result"]
+        assert {c["quote"] for c in update_result["citations"]} == {PREVIOUS_DECISION, CURRENT_DECISION}
+        history_before_update = client.get(history, headers=owner).json["runs"]
+        latest, old = history_before_update
+        assert latest["brief_action"]["revision"] == 2 and latest["brief_action"]["current"]
+        assert old["brief_action"]["revision"] == 1 and not old["brief_action"]["current"]
+        make_due()
+        assert [row["task_id"] for row in poll()] == [new_id, initial_id]
+        assert client.get(document_url, headers=owner).json["extracted_text"] == PASSAGE
+    with client.application.app_context(), db.session.begin():
+        watch = db.session.get(Watch, watch_id)
+        past = datetime.now(timezone.utc) - timedelta(seconds=1)
+        watch.trigger = {**watch.trigger, "starts_at": past.isoformat()}
+        watch.next_due_at = past
+    expired, prior = poll()
+    assert [expired["task_id"], prior["task_id"]] == [new_id, initial_id]
+    assert expired["brief_action"]["current"] and expired["report"] == history_before_update[0]["report"]
+    assert client.get(url, headers=owner).json["watches"][0]["next_due_at"] is None
+
+
+def test_meeting_recovers_unreadable_sources_inside_preparation_window(agent_app, provider):
+    from orin.app.watches.models import Watch
+    from orin.app.watches.worker import _work_once
+
+    client, owner, _, doc, _ = agent_app
+    url = "/api/v1/watches"
+    starts = (datetime.now(timezone.utc) + timedelta(seconds=95)).replace(microsecond=0)
+    with client.application.app_context(), db.session.begin():
+        source = db.session.get(Document, doc)
+        source.extracted_text, source.review_notes = "", PREVIOUS_DECISION
+    preview = _meeting_preview(client, owner, _meeting_file(starts.strftime("%Y%m%dT%H%M%SZ")))
+    created = client.post(url, headers=owner, json=_meeting_definition(preview.json, doc))
+    assert created.status_code == 201, created.json
+    watch_id = created.json["id"]
+    history = f"{url}/{watch_id}/runs"
+    with client.application.app_context():
+        assert _work_once()
+    first, = client.get(history, headers=owner).json["runs"]
+    assert first["outcome"] == "incomplete" and first["task_id"] is None
+    assert datetime.fromisoformat(first["scheduled_for"]) == starts - timedelta(minutes=2)
+    with client.application.app_context(), db.session.begin():
+        db.session.get(Document, doc).extracted_text = PASSAGE
+        db.session.get(Watch, watch_id).next_due_at = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+    with client.application.app_context():
+        assert _work_once()
+    recovered, initial = client.get(history, headers=owner).json["runs"]
+    assert initial["id"] == first["id"] and recovered["task_id"]
+    with worker():
+        wait_for(client, owner, recovered["task_id"], "completed")
+    latest, timed = client.get(history, headers=owner).json["runs"]
+    assert latest["brief_action"]["revision"] == 1 and timed["outcome"] == "incomplete"
+
+
+@pytest.mark.parametrize("change", ["meeting_started", "source_superseded"])
+def test_meeting_blocks_in_flight_brief_when_authorized_evidence_changes(agent_app, provider, change):
+    from orin.app.agent.provider import Provider
+    from orin.app.agent.worker import work_one
+    from orin.app.watches.models import Watch
+    from orin.app.watches.worker import _work_once
+
+    client, owner, _, doc, _ = agent_app
+    _, in_flight, release = provider
+    url = "/api/v1/watches"
+    assert client.patch(f"/api/v1/documents/{doc}", headers=owner, json={
+        "review_notes": PREVIOUS_DECISION,
+    }).status_code == 200
+    starts = (datetime.now(timezone.utc) + timedelta(seconds=100)).strftime("%Y%m%dT%H%M%SZ")
+    preview = _meeting_preview(client, owner, _meeting_file(starts))
+    created = client.post(url, headers=owner, json=_meeting_definition(preview.json, doc, instruction=HELD_MEETING_BRIEF))
+    assert created.status_code == 201, created.json
+    watch_id = created.json["id"]
+    history = f"{url}/{watch_id}/runs"
+    with client.application.app_context():
+        assert _work_once()
+    task_id = client.get(history, headers=owner).json["runs"][0]["task_id"]
+
+    def complete_pending():
+        with client.application.app_context():
+            return work_one(Provider.from_environment())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(complete_pending)
+        try:
+            assert in_flight.wait(5), "Provider never got the pending brief action"
+            if change == "meeting_started":
+                with client.application.app_context(), db.session.begin():
+                    watch = db.session.get(Watch, watch_id)
+                    started_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+                    watch.trigger = {**watch.trigger, "starts_at": started_at}
+            else:
+                assert client.patch(f"/api/v1/documents/{doc}", headers=owner, json={
+                    "review_notes": CURRENT_DECISION,
+                }).status_code == 200
+        finally:
+            release.set()
+        assert future.result(timeout=5)
+    blocked = client.get(f"{TASKS}/{task_id}", headers=owner).json
+    assert blocked["state"] == "blocked" and blocked["outcome"] == change
+    assert blocked["question"] is None and blocked["result"]["citations"] == []
+    run, = client.get(history, headers=owner).json["runs"]
+    assert run["report"] is None and run["citations"] == [] and "brief_action" not in run
+    if change == "source_superseded":
+        with client.application.app_context(), db.session.begin():
+            db.session.get(Watch, watch_id).next_due_at = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+        with client.application.app_context():
+            assert _work_once()
+        assert complete_pending()
+        recovered, stale = client.get(history, headers=owner).json["runs"]
+        assert recovered["report"] == CURRENT_DECISION and recovered["brief_action"]["revision"] == 1
+        assert stale["task_id"] == task_id and stale["report"] is None
 
 
 @pytest.mark.parametrize("mode", ["propose", "standing", "none"])

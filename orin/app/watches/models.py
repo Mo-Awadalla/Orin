@@ -30,6 +30,11 @@ class Watch(db.Model):
     __table_args__ = (
         db.Index("ix_watches_owner_tenant", "owner_id", "tenant_id"),
         db.Index("uq_watches_confirmation", "owner_id", "tenant_id", "confirmation_key", unique=True),
+        db.Index(
+            "uq_watches_meeting_uid", "owner_id", "tenant_id", db.text("(trigger ->> 'uid_sha256')"),
+            unique=True, postgresql_where=db.text("trigger ->> 'kind' = 'meeting'"),
+            sqlite_where=db.text("trigger ->> 'kind' = 'meeting'"),
+        ),
         db.CheckConstraint("brief_mode IN ('none', 'propose', 'standing')", name="ck_watches_brief_mode"),
         db.CheckConstraint(
             "report_mode = 'summary' OR (report_mode = 'open_items' AND brief_mode = 'none' "
@@ -48,7 +53,7 @@ class Watch(db.Model):
     source_document_ids = db.Column(db.JSON, nullable=False)
     trigger = db.Column(db.JSON, nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False)
-    next_due_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    next_due_at = db.Column(db.DateTime(timezone=True))
     revoked_at = db.Column(db.DateTime(timezone=True))
     prior_snapshot = db.Column(db.JSON(none_as_null=True))
     pending_run_id = db.Column(db.Integer, db.ForeignKey(

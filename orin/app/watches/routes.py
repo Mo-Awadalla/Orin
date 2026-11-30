@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from flask import Blueprint, jsonify, request
-from sqlalchemy import select
+from flask import Blueprint, current_app, jsonify, request
+from sqlalchemy import func, select
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..agent.evidence import lock_owner, lock_owner_state
 from ..agent.models import State
@@ -10,6 +11,13 @@ from ..agent.tasks import TaskScope, lock_watch_tasks, reconcile_watch_access, s
 from ..auth import authenticate_request, current_user
 from ..extensions import db
 from .briefs import action_view
+from .calendar import (
+    MAX_CALENDAR_BYTES,
+    InvalidMeetingDraft,
+    issue_event_token,
+    parse_calendar_event,
+    parse_meeting_trigger,
+)
 from .models import BriefAction, BriefMode, Outcome, ReportMode, Watch, WatchResolution, WatchRun
 from .resolutions import current_resolutions, discard_expired_resolutions
 from .schedule import next_due, parse_trigger, suggest_trigger
@@ -43,7 +51,7 @@ def _parse_instruction(value: object) -> str:
     return instruction
 
 
-def _parse_definition(data):
+def _parse_definition(data, owner):
     fields = {"instruction", "source_document_ids", "trigger", "confirmed"}
     if not isinstance(data, dict) or data.keys() - {"brief_mode", "report_mode"} != fields:
         raise ValueError(
@@ -59,17 +67,23 @@ def _parse_definition(data):
         or len(set(ids)) != len(ids)
     ):
         raise ValueError(f"Choose 1 to {MAX_SOURCE_DOCUMENTS} distinct source document IDs.")
-    trigger = parse_trigger(data["trigger"])
+    raw_trigger = data["trigger"]
+    if isinstance(raw_trigger, dict) and raw_trigger.get("kind") == "meeting":
+        trigger = parse_meeting_trigger(raw_trigger, owner=owner, secret=current_app.config["SECRET_KEY"])
+    else:
+        trigger = parse_trigger(raw_trigger)
     mode = data.get("brief_mode", BriefMode.NONE)
     if mode not in (BriefMode.NONE, BriefMode.PROPOSE, BriefMode.STANDING):
         raise ValueError("brief_mode must be none, propose or standing.")
-    if mode == BriefMode.STANDING and trigger["kind"] != "on_change":
+    if mode == BriefMode.STANDING and trigger["kind"] not in ("on_change", "meeting"):
         raise ValueError("Standing brief updates require an on-change watch.")
     report_mode = data.get("report_mode", ReportMode.SUMMARY)
     if report_mode not in (ReportMode.SUMMARY, ReportMode.OPEN_ITEMS):
         raise ValueError("report_mode must be summary or open_items.")
     if report_mode == ReportMode.OPEN_ITEMS and (trigger["kind"] != "weekly" or mode != BriefMode.NONE):
         raise ValueError("Open-item reports require a weekly watch with brief_mode none.")
+    if trigger["kind"] == "meeting" and (mode != BriefMode.STANDING or report_mode != ReportMode.SUMMARY):
+        raise ValueError("Meeting watches require brief_mode standing and report_mode summary.")
     return instruction, sorted(ids), trigger, mode, report_mode
 
 
@@ -104,34 +118,85 @@ def draft_timing():
     return jsonify({"state": "suggested", "trigger": trigger})
 
 
-@watches_bp.post("")
-def create_watch():
+@watches_bp.post("/meeting-draft")
+def draft_meeting():
+    body_limit = MAX_CALENDAR_BYTES + 8 * 1024
+    if request.max_content_length is not None:
+        body_limit = min(body_limit, request.max_content_length)
+    request.max_content_length = body_limit
     try:
-        instruction, ids, trigger, mode, report_mode = _parse_definition(request.get_json(silent=True))
-        key = request.headers.get("Idempotency-Key")
-        if key is not None and str(UUID(key)) != key:
-            raise ValueError("Idempotency-Key must be a canonical UUID.")
+        uploads = request.files.getlist("file")
+    except RequestEntityTooLarge:
+        return jsonify({"error": "Choose one .ics file no larger than 64 KiB."}), 413
+    if len(uploads) != 1 or not (uploads[0].filename or "").lower().endswith(".ics"):
+        return jsonify({"error": "Send one .ics file in the file field."}), 400
+    raw = uploads[0].stream.read(MAX_CALENDAR_BYTES + 1)
+    if len(raw) > MAX_CALENDAR_BYTES:
+        return jsonify({"error": "Choose one .ics file no larger than 64 KiB."}), 413
+    try:
+        event = parse_calendar_event(raw, datetime.now(timezone.utc))
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     user = current_user()
-    if lock_owner_state(user.id, user.tenant_id, exclusive=key is not None) is not True:
+    return jsonify({
+        "event": {"title": event["title"], "starts_at": event["starts_at"]},
+        "event_token": issue_event_token(
+            event, owner=(user.id, user.tenant_id), secret=current_app.config["SECRET_KEY"],
+        ),
+    })
+
+
+def _invalid_meeting_draft(error):
+    return jsonify({"error": error, "code": "meeting_draft_invalid"}), 400
+
+
+@watches_bp.post("")
+def create_watch():
+    user = current_user()
+    owner = (user.id, user.tenant_id)
+    try:
+        definition = _parse_definition(request.get_json(silent=True), owner)
+        key = request.headers.get("Idempotency-Key")
+        if key is not None and str(UUID(key)) != key:
+            raise ValueError("Idempotency-Key must be a canonical UUID.")
+    except InvalidMeetingDraft as error:
+        return _invalid_meeting_draft(str(error))
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    instruction, ids, trigger, mode, report_mode = definition
+    if lock_owner_state(*owner, exclusive=key is not None or trigger["kind"] == "meeting") is not True:
         return jsonify({"error": "Unauthorized"}), 401
-    if key is not None:
-        existing = db.session.scalar(_owned_watches().where(Watch.confirmation_key == key))
-        if existing is not None:
-            if (
-                existing.instruction, existing.source_document_ids, existing.trigger,
-                existing.brief_mode, existing.report_mode,
-            ) != (instruction, ids, trigger, mode, report_mode):
-                return jsonify({"error": "This confirmation is bound to a different watch definition."}), 409
-            return jsonify({"id": existing.id}), 200
-    if not sources_are_authorized(user.tenant_id, ids):
+    if trigger["kind"] == "meeting" and not sources_are_authorized(user.tenant_id, ids):
         return jsonify({"error": "Source document not found"}), 404
-    now = datetime.now(timezone.utc)
+    existing = db.session.scalar(_owned_watches().where(Watch.confirmation_key == key)) if key is not None else None
+    conflict = "This confirmation is bound to a different watch definition."
+    if existing is None and trigger["kind"] == "meeting":
+        existing = db.session.scalar(_owned_watches().where(
+            db.text("trigger ->> 'kind' = 'meeting'"),
+            Watch.trigger["uid_sha256"].as_string() == trigger["uid_sha256"],
+        ))
+        conflict = "A different watch definition was already confirmed for this meeting."
+    if existing is not None:
+        if (
+            existing.instruction, existing.source_document_ids, existing.trigger,
+            existing.brief_mode, existing.report_mode,
+        ) != definition:
+            return jsonify({"error": conflict}), 409
+        return jsonify({"id": existing.id}), 200
+    if trigger["kind"] != "meeting" and not sources_are_authorized(user.tenant_id, ids):
+        return jsonify({"error": "Source document not found"}), 404
+    now = (
+        db.session.scalar(select(func.clock_timestamp()))
+        if trigger["kind"] == "meeting" and db.session.get_bind().dialect.name == "postgresql"
+        else datetime.now(timezone.utc)
+    )
+    due_at = next_due(trigger, now, first=True)
+    if due_at is None:
+        return _invalid_meeting_draft("The meeting has already started. Import a future meeting.")
     watch = Watch(
         owner_id=user.id, tenant_id=user.tenant_id, instruction=instruction, source_document_ids=ids,
         confirmation_key=key, brief_mode=mode, report_mode=report_mode,
-        trigger=trigger, created_at=now, next_due_at=next_due(trigger, now, first=True),
+        trigger=trigger, created_at=now, next_due_at=due_at,
     )
     db.session.add(watch)
     db.session.flush()
@@ -154,7 +219,7 @@ def list_watches():
         "brief_mode": watch.brief_mode,
         "report_mode": watch.report_mode,
         "created_at": watch.created_at.isoformat(),
-        "next_due_at": watch.next_due_at.isoformat(),
+        "next_due_at": watch.next_due_at.isoformat() if watch.next_due_at is not None else None,
         "revoked_at": watch.revoked_at.isoformat() if watch.revoked_at else None,
         "last_checked_at": watch.last_checked_at.isoformat() if watch.last_checked_at else None,
         "last_full_coverage_at": watch.last_full_coverage_at.isoformat() if watch.last_full_coverage_at else None,

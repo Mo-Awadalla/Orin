@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 
 LEASE_SECONDS = REQUEST_SECONDS + 20
+_ACTIVE_STATES = (State.QUEUED, State.RUNNING, State.WAITING)
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def reconcile_watch_access(
 
 def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
     from ..watches.models import Watch, WatchRun
-    from ..watches.schedule import FAILURE_DELAY, next_due
+    from ..watches.schedule import FAILURE_DELAY, meeting_prepare_at, meeting_start, next_due
 
     watches = db.session.scalars(
         select(Watch).where(
@@ -142,9 +143,19 @@ def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
         watch.weekly_retry_slot = None
         watch.last_checked_at = now
         watch.coverage = {"kind": "access_unavailable"}
-        watch.next_due_at = now + FAILURE_DELAY if watch.trigger["kind"] == "on_change" else next_due(
-            watch.trigger, now,
-        )
+        if watch.trigger["kind"] == "meeting":
+            if watch.revoked_at is None and watch.next_due_at is not None:
+                checked_at = db.session.scalar(select(func.clock_timestamp()))
+                starts = meeting_start(watch.trigger)
+                prepare_at = meeting_prepare_at(watch.trigger)
+                if checked_at < prepare_at:
+                    watch.next_due_at = prepare_at
+                else:
+                    watch.next_due_at = min(checked_at + FAILURE_DELAY, starts) if checked_at < starts else None
+        else:
+            watch.next_due_at = now + FAILURE_DELAY if watch.trigger["kind"] == "on_change" else next_due(
+                watch.trigger, now,
+            )
 
     linked_ids = select(WatchRun.task_id).join(Watch, Watch.id == WatchRun.watch_id).where(
         Watch.owner_id == owner_id, Watch.tenant_id == tenant_id, WatchRun.task_id.is_not(None),
@@ -163,6 +174,33 @@ def block_task(scope: TaskScope, reason: BlockReason = BlockReason.ACCESS_CHANGE
         scope.run.comparison = None
 
 
+def supersede_observation(run: WatchRun, task: AgentTask | None = None) -> None:
+    run.superseded = True
+    if task is not None and task.state in _ACTIVE_STATES:
+        block_task(TaskScope(task, run), BlockReason.SUPERSEDED)
+
+
+def expire_meeting(watch: Watch, run: WatchRun | None, task: AgentTask | None) -> None:
+    if watch.pending_run_id is None or (run is not None and watch.pending_run_id == run.id):
+        watch.pending_run_id = None
+        watch.next_due_at = None
+    if task is not None and task.state in _ACTIVE_STATES:
+        block_task(TaskScope(task, run, watch), BlockReason.MEETING_STARTED)
+
+
+def meeting_work_at(scope: TaskScope) -> datetime | None:
+    """Check the wall clock with owner, watch, task and source locks held."""
+    from ..watches.schedule import meeting_start
+
+    watch = scope.watch
+    assert watch is not None and watch.trigger["kind"] == "meeting"
+    checked_at = db.session.scalar(select(func.clock_timestamp()))
+    if checked_at >= meeting_start(watch.trigger):
+        expire_meeting(watch, scope.run, scope.task)
+        return None
+    return checked_at
+
+
 def verified_evidence(scope: TaskScope, sources: AuthorizedSources | None = None) -> Evidence | None:
     """Require the caller to hold the active owner's row lock."""
     task, run, watch = scope.task, scope.run, scope.watch
@@ -177,7 +215,10 @@ def verified_evidence(scope: TaskScope, sources: AuthorizedSources | None = None
         and watch.owner_id == task.owner_id and watch.tenant_id == task.tenant_id
         and set(map(str, watch.source_document_ids)) == task.source_versions.keys()
         and (comparison := run.comparison) is not None
-        and comparison.keys() == ({"before", "after"} if watch.trigger["kind"] == "on_change" else {"after"})
+        and (
+            watch.trigger["kind"] == "meeting" and comparison.keys() in ({"after"}, {"before", "after"})
+            or comparison.keys() == ({"before", "after"} if watch.trigger["kind"] == "on_change" else {"after"})
+        )
         and ("before" not in comparison
              or [doc["document_id"] for doc in comparison["before"]] == watch.source_document_ids)
     ):
@@ -186,8 +227,11 @@ def verified_evidence(scope: TaskScope, sources: AuthorizedSources | None = None
         sources = sources or lock_authorized_sources(task.tenant_id, watch.source_document_ids)
         if not reconcile_watch_access(watch, sources, scope.watch_tasks) or task.state == State.BLOCKED:
             return None
+        kind = watch.trigger["kind"]
+        if kind == "meeting" and task.state in _ACTIVE_STATES and meeting_work_at(scope) is None:
+            return None
         current_occurrence = (
-            "before" not in comparison or task.state == State.COMPLETED or watch.pending_run_id == run.id
+            kind == "weekly" or task.state == State.COMPLETED or watch.pending_run_id == run.id
         )
         current = (
             sources.snapshot is not None
@@ -197,9 +241,7 @@ def verified_evidence(scope: TaskScope, sources: AuthorizedSources | None = None
         )
         if current_occurrence and not run.superseded and current:
             return Evidence(task.tenant_id, {}, comparison)
-        run.superseded = True
-        if task.state in (State.QUEUED, State.RUNNING):
-            block_task(scope, BlockReason.SUPERSEDED)
+        supersede_observation(run, task if kind == "meeting" or task.state != State.WAITING else None)
         return None
     block_task(scope)
     return None
