@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
-from typing import NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from sqlalchemy import func, inspect, select
 
@@ -24,11 +24,24 @@ class SnapshotDocument(TypedDict):
 Snapshot = list[SnapshotDocument]
 
 
+class CoverageStatus(TypedDict):
+    kind: Literal["complete", "size_limit", "access_unavailable"]
+
+
+class UnreadableSources(TypedDict):
+    kind: Literal["unreadable"]
+    document_ids: list[int]
+
+
+Coverage = CoverageStatus | UnreadableSources
+
+
 @dataclass(frozen=True)
 class AuthorizedSources:
     snapshot: Snapshot | None
     revisions: dict[str, int]
     access_revisions: dict[str, int]
+    coverage: Coverage
 
 
 class Comparison(TypedDict):
@@ -94,23 +107,29 @@ def lock_authorized_sources(tenant_id: int, document_ids: list[int]) -> Authoriz
         return None
     revisions = {str(document_id): revision for document_id, revision, *_ in rows}
     access_revisions = {str(document_id): access_revision for document_id, _, access_revision, *_ in rows}
-    if any(
-        status != DocumentStatus.COMPLETED or scan_status != ScanStatus.CLEAN or size is None or size == 0
-        for _, _, _, status, scan_status, size in rows
-    ) or sum(row[5] for row in rows) > MAX_SNAPSHOT_BYTES:
-        return AuthorizedSources(None, revisions, access_revisions)
+    unreadable = [
+        document_id for document_id, _, _, status, scan_status, size in rows
+        if status != DocumentStatus.COMPLETED or scan_status != ScanStatus.CLEAN or not size
+    ]
+    if unreadable:
+        return AuthorizedSources(None, revisions, access_revisions, {"kind": "unreadable", "document_ids": unreadable})
+    if sum(row[5] for row in rows) > MAX_SNAPSHOT_BYTES:
+        return AuthorizedSources(None, revisions, access_revisions, {"kind": "size_limit"})
 
     rows = db.session.execute(_selected(tenant_id, document_ids, *_SOURCE_FIELDS)).all()
     snapshot: Snapshot = []
     for document_id, *values in rows:
         doc = {column.key: _source_value(value) for column, value in zip(_SOURCE_FIELDS, values, strict=True)}
         if not doc["extracted_text"].strip():
-            return AuthorizedSources(None, revisions, access_revisions)
+            unreadable.append(document_id)
+            continue
         snapshot.append(cast(SnapshotDocument, {"document_id": document_id, **doc}))
+    if unreadable:
+        return AuthorizedSources(None, revisions, access_revisions, {"kind": "unreadable", "document_ids": unreadable})
     serialized = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
     if len(serialized.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
-        return AuthorizedSources(None, revisions, access_revisions)
-    return AuthorizedSources(snapshot, revisions, access_revisions)
+        return AuthorizedSources(None, revisions, access_revisions, {"kind": "size_limit"})
+    return AuthorizedSources(snapshot, revisions, access_revisions, {"kind": "complete"})
 
 
 def install_watch_revision_trigger(engine) -> None:

@@ -215,6 +215,10 @@ A change task can cite the authorized observations before and after the change.
 Watch and agent tasks follow tenant-level document access rules, not
 matter-level permissions.
 
+The dashboard lists unreadable sources identified at the latest check. It also
+shows the last time Orin could read every selected source. A complete source
+check means the evidence was readable, not that the model found no issue.
+
 Stop the watch with `POST /api/v1/watches/<id>/revoke`. Revocation blocks
 linked tasks and withholds previous results. It cannot recall text already
 admitted to a model request.

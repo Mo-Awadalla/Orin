@@ -422,9 +422,9 @@ def standing_watch(agent_app):
         response = client.patch(document, headers=owner, json=fields)
         assert response.status_code == 200, response.json
 
-    def create(goal=WATCH_CHANGE, trigger=None, *, brief_mode=None):
+    def create(goal=WATCH_CHANGE, trigger=None, *, brief_mode=None, source_document_ids=None):
         definition = {
-            "instruction": goal, "source_document_ids": [doc], "confirmed": True,
+            "instruction": goal, "source_document_ids": source_document_ids or [doc], "confirmed": True,
             "trigger": trigger or {"kind": "on_change"},
         }
         if brief_mode is not None:
@@ -479,6 +479,38 @@ def test_watch_keeps_last_unreported_decision(standing_watch, provider, interrup
     assert {item["version"]: item["quote"] for item in result["citations"]} == {
         "before": PREVIOUS_DECISION, "after": CURRENT_DECISION,
     }
+
+
+def test_watch_reports_unreadable_source_and_last_full_coverage(agent_app, standing_watch, provider):
+    client, _, _, doc, other = agent_app
+    _, _, _, _, create = standing_watch
+    requests, _, _ = provider
+    original = "Second fictional source is readable."
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == other).values(
+            status=DocumentStatus.COMPLETED, scan_status=ScanStatus.CLEAN, extracted_text=original,
+        ))
+    observe = create(source_document_ids=[doc, other])
+    with worker("watches"):
+        current, _ = observe()
+        assert current["coverage"] == {"kind": "complete"}
+        full = current["last_full_coverage_at"]
+        assert full == current["last_checked_at"]
+
+        with client.application.app_context(), db.session.begin():
+            db.session.execute(update(Document).where(Document.id == other).values(extracted_text=" \n\t"))
+        incomplete, history = observe()
+        assert incomplete["last_outcome"] == "incomplete"
+        assert incomplete["coverage"] == {"kind": "unreadable", "document_ids": [other]}
+        assert incomplete["last_full_coverage_at"] == full
+        assert all(row["task_id"] is None for row in history)
+
+        with client.application.app_context(), db.session.begin():
+            db.session.execute(update(Document).where(Document.id == other).values(extracted_text=original))
+        recovered, _ = observe()
+        assert recovered["coverage"] == {"kind": "complete"}
+        assert datetime.fromisoformat(recovered["last_full_coverage_at"]) > datetime.fromisoformat(full)
+        assert not requests
 
 
 def test_restored_baseline_keeps_an_observation_without_publishing_stale_content(standing_watch, provider):

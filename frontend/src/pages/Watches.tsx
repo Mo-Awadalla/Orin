@@ -392,7 +392,16 @@ function WatchList({ token }: { token: string }) {
               <p className={muted}>Private brief permission: {briefPermissions[watch.brief_mode].label}</p>
               {watch.revoked_at ? <p className={muted}>Revoked</p> : <>
                 <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
-                {watch.last_checked_at && <p className={muted}>Last checked <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
+                {watch.last_checked_at && <p className={muted}>Last recorded check <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
+                {watch.coverage?.kind === "complete" && <p className={muted}>All selected sources were readable.</p>}
+                {watch.coverage?.kind === "unreadable" && <p className={muted}>
+                  Known unreadable sources: {watch.coverage.document_ids.map((id) => `#${id}`).join(", ")}. No finding was made.
+                </p>}
+                {watch.coverage?.kind === "size_limit" && <p className={muted}>Selected sources exceeded the size limit. No finding was made.</p>}
+                {watch.coverage?.kind === "access_unavailable" && <p className={muted}>Source access is unavailable. No finding was made.</p>}
+                {watch.last_full_coverage_at && watch.last_full_coverage_at !== watch.last_checked_at && <p className={muted}>
+                  All selected sources were last readable at <time dateTime={watch.last_full_coverage_at}>{new Date(watch.last_full_coverage_at).toLocaleString()}</time>
+                </p>}
                 <p className={muted}>Next check <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time></p>
                 <button type="button" className={secondary} disabled={revoking === watch.id}
                   aria-expanded={openHistory === watch.id} aria-controls={openHistory === watch.id ? `watch-history-${watch.id}` : undefined}

@@ -47,6 +47,8 @@ class Watch(db.Model):
     source_access_revisions = db.Column(db.JSON(none_as_null=True))
     weekly_retry_slot = db.Column(db.DateTime(timezone=True))
     last_checked_at = db.Column(db.DateTime(timezone=True))
+    last_full_coverage_at = db.Column(db.DateTime(timezone=True))
+    coverage = db.Column(db.JSON(none_as_null=True))
     last_outcome = db.Column(db.Enum(
         Outcome, values_callable=lambda outcomes: [outcome.value for outcome in outcomes],
         native_enum=False, create_constraint=True, name="ck_watches_outcome", length=10,

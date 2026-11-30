@@ -121,6 +121,8 @@ def list_watches():
         "next_due_at": watch.next_due_at.isoformat(),
         "revoked_at": watch.revoked_at.isoformat() if watch.revoked_at else None,
         "last_checked_at": watch.last_checked_at.isoformat() if watch.last_checked_at else None,
+        "last_full_coverage_at": watch.last_full_coverage_at.isoformat() if watch.last_full_coverage_at else None,
+        "coverage": watch.coverage,
         "last_outcome": watch.last_outcome,
     } for watch in watches]})
 

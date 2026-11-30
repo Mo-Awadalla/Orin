@@ -390,6 +390,10 @@ export type WatchTrigger =
 
 export type BriefMode = "none" | "propose" | "standing";
 
+type WatchCoverage =
+  | { kind: "complete" | "size_limit" | "access_unavailable" }
+  | { kind: "unreadable"; document_ids: number[] };
+
 export interface WatchDefinition {
   instruction: string;
   source_document_ids: number[];
@@ -402,6 +406,8 @@ export interface Watch extends WatchDefinition {
   brief_mode: BriefMode;
   next_due_at: string;
   last_checked_at: string | null;
+  last_full_coverage_at: string | null;
+  coverage: WatchCoverage | null;
   last_outcome: string | null;
   revoked_at: string | null;
 }

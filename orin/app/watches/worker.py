@@ -43,6 +43,9 @@ def _observe_watch(watch: Watch) -> None:
     if prior is not None and [doc["document_id"] for doc in prior] != watch.source_document_ids:
         prior = watch.prior_snapshot = None
     observed_at = db.session.scalar(select(func.clock_timestamp()))
+    watch.coverage = sources.coverage if sources is not None else {"kind": "access_unavailable"}
+    if snapshot is not None:
+        watch.last_full_coverage_at = observed_at
     retry_slot = watch.weekly_retry_slot
     scheduled_for = retry_slot if retry_slot is not None else watch.next_due_at
     run = WatchRun(watch_id=watch.id, scheduled_for=scheduled_for, finished_at=observed_at)
