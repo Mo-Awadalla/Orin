@@ -10,7 +10,8 @@ from ..agent.evidence import lock_owner_state
 from ..agent.models import AgentTask, State
 from ..agent.tasks import enqueue_task, reconcile_watch_access, scrub_owner_access
 from ..extensions import db
-from .models import Outcome, Watch, WatchRun
+from .briefs import latest_revision
+from .models import BriefMode, Outcome, Watch, WatchRun
 from .schedule import FAILURE_DELAY, next_due
 from .sources import Comparison, lock_authorized_sources, snapshot_versions
 
@@ -21,6 +22,8 @@ def _queue_observation(
     watch: Watch, run: WatchRun, comparison: Comparison, versions: dict[str, str], source_revisions: dict[str, int],
 ) -> None:
     task = enqueue_task(watch.owner_id, watch.tenant_id, watch.instruction, versions)
+    if watch.brief_mode != BriefMode.NONE:
+        run.brief_base_revision = latest_revision(watch.id)
     if watch.weekly_retry_slot is not None:
         task.weekly_retry_at = watch.next_due_at
     db.session.flush()

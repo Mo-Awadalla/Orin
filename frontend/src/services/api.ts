@@ -388,14 +388,18 @@ export type WatchTrigger =
   | { kind: "on_change" }
   | { kind: "weekly"; weekday: number; time: string; timezone: string };
 
+export type BriefMode = "none" | "propose" | "standing";
+
 export interface WatchDefinition {
   instruction: string;
   source_document_ids: number[];
   trigger: WatchTrigger;
+  brief_mode?: BriefMode;
 }
 
 export interface Watch extends WatchDefinition {
   id: number;
+  brief_mode: BriefMode;
   next_due_at: string;
   last_checked_at: string | null;
   last_outcome: string | null;
@@ -435,6 +439,13 @@ export interface WatchQuestion {
   text: string;
 }
 
+export interface BriefAction {
+  state: "pending" | "applied" | "stale" | "unavailable";
+  revision: number | null;
+  current: boolean;
+  authority: "one_time" | "standing" | null;
+}
+
 export interface WatchRun {
   id: number;
   scheduled_for: string;
@@ -445,6 +456,7 @@ export interface WatchRun {
   state: "queued" | "running" | "waiting" | "completed" | "blocked" | "failed" | null;
   superseded: boolean;
   question: WatchQuestion | null;
+  brief_action?: BriefAction;
 }
 
 export async function listWatchRuns(token: string, watchId: number, signal: AbortSignal): Promise<{ runs: WatchRun[] }> {
@@ -457,6 +469,14 @@ export async function answerWatchQuestion(token: string, taskId: string, questio
     method: "POST",
     headers: { ...authHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify({ question_id: questionId, answer }),
+  });
+  if (!response.ok) await handleResponse(response);
+}
+
+export async function approvePrivateBrief(token: string, taskId: string): Promise<void> {
+  const response = await fetch(`${BASE_URL}/agent/tasks/${taskId}/approve-brief`, {
+    method: "POST",
+    headers: authHeaders(token),
   });
   if (!response.ok) await handleResponse(response);
 }

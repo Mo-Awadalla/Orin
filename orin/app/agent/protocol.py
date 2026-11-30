@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-
 MAX_MODEL_CALLS = 12
 MAX_SOURCES = 16
 MAX_API_BYTES = 24_576
@@ -56,6 +55,11 @@ class Finish:
 
 
 @dataclass(frozen=True)
+class ProposePrivateBrief(Finish):
+    pass
+
+
+@dataclass(frozen=True)
 class Quiet:
     pass
 
@@ -80,6 +84,12 @@ def _tool(name, description, parameters):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
 
 
+_CITED_RESULT = _object(
+    text=_string(MAX_RESULT),
+    citations={"type": "array", "items": _object(ref=_string(REF_LENGTH), quote=_string(MAX_QUOTE)),
+               "minItems": 1, "maxItems": MAX_CITATIONS},
+)
+
 TOOLS = [
     _tool("search_documents", "Search scoped, clean extracted text for ranked passage references.",
           _object(query=_string(MAX_QUERY))),
@@ -87,13 +97,16 @@ TOOLS = [
           _object(ref=_string(REF_LENGTH))),
     _tool("ask_user", "Pause this task until the owner answers one question.",
           _object(question=_string(MAX_QUESTION))),
-    _tool("finish", "Return a result with exact quotes from passages read in this task.", _object(
-        text=_string(MAX_RESULT),
-        citations={"type": "array", "items": _object(ref=_string(REF_LENGTH), quote=_string(MAX_QUOTE)),
-                   "minItems": 1, "maxItems": MAX_CITATIONS},
-    )),
+    _tool("finish", "Return a result with exact quotes from passages read in this task.", _CITED_RESULT),
     _tool("quiet", "Complete without a user-facing result.", _object()),
 ]
+
+BRIEF_TOOLS = [*TOOLS, _tool(
+    "propose_private_brief",
+    "Propose the full replacement for this watch's private brief. Cite it exactly as for finish. "
+    "Use this tool to update the brief; use finish for a report that leaves the brief unchanged.",
+    _CITED_RESULT,
+)]
 
 
 def valid_text(value: object, limit: int) -> bool:
@@ -130,12 +143,13 @@ def _parse_action(tool: str, args: object) -> Action:
             return ReadPassage(_ref(_fields(args, "ref")["ref"]))
         case "ask_user":
             return AskUser(_text(_fields(args, "question")["question"], MAX_QUESTION))
-        case "finish":
+        case "finish" | "propose_private_brief":
             result = _fields(args, "text", "citations")
             citations = result["citations"]
             if not isinstance(citations, list) or not 1 <= len(citations) <= MAX_CITATIONS:
                 raise ValueError("Invalid citations")
-            return Finish(_text(result["text"], MAX_RESULT), tuple(
+            result_type = Finish if tool == "finish" else ProposePrivateBrief
+            return result_type(_text(result["text"], MAX_RESULT), tuple(
                 Citation(_ref(citation["ref"]), _text(citation["quote"], MAX_QUOTE))
                 for citation in (_fields(item, "ref", "quote") for item in citations)
             ))

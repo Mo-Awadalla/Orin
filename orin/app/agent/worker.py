@@ -2,9 +2,12 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from ..extensions import db
+from ..watches.briefs import apply_replacement, proposal_mode
+from ..watches.models import BriefAction, BriefMode
 from .evidence import Evidence, Locator
 from .models import AgentTask, State
 from .protocol import (
+    BRIEF_TOOLS,
     MAX_MODEL_CALLS,
     MAX_REQUEST_BYTES,
     SYSTEM_PROMPT,
@@ -12,6 +15,7 @@ from .protocol import (
     Action,
     AskUser,
     Finish,
+    ProposePrivateBrief,
     Quiet,
     ReadPassage,
     SearchDocuments,
@@ -20,7 +24,7 @@ from .protocol import (
     render_tool,
 )
 from .provider import Provider, ProviderError
-from .tasks import Lease, claim, lock_claim, renew_lease, retry_weekly_failure, verified_evidence
+from .tasks import Lease, TaskScope, claim, lock_claim, renew_lease, retry_weekly_failure, verified_evidence
 
 
 @dataclass(frozen=True)
@@ -88,7 +92,7 @@ def _admit(lease: Lease, model: str) -> Admission | None:
         payload = encode({
             "model": model,
             "messages": _messages(task, evidence),
-            "tools": TOOLS,
+            "tools": TOOLS if proposal_mode(scope.watch, scope.run) == BriefMode.NONE else BRIEF_TOOLS,
             "tool_choice": "required",
             "parallel_tool_calls": False,
             "n": 1,
@@ -117,23 +121,30 @@ def _reject(task: AgentTask, step: int, tool: str, reason: str = "invalid_tool_a
     _record(task, step, tool, "rejected")
 
 
-def _apply(task: AgentTask, step: int, evidence: Evidence, action: Action) -> None:
+def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> None:
+    task = scope.task
     if isinstance(action, Finish):
+        tool = "finish"
+        if isinstance(action, ProposePrivateBrief):
+            tool = "propose_private_brief"
+            if proposal_mode(scope.watch, scope.run) == BriefMode.NONE:
+                _reject(task, step, tool)
+                return
         read = {turn["ref"] for turn in task.turns if turn["tool"] == "read_passage"}
         issued = _issued(task, evidence)
         if any(citation.ref not in read or citation.ref not in issued for citation in action.citations):
-            _reject(task, step, "finish")
+            _reject(task, step, tool)
             return
         located = {item.ref: issued[item.ref] for item in action.citations}
         if evidence.comparison is not None and "before" in evidence.comparison and {
             locator.get("version") for locator in located.values()
         } != {"before", "after"}:
-            _reject(task, step, "finish")
+            _reject(task, step, tool)
             return
         segments = evidence.citable_segments(located)
         if any(not any(citation.quote in text for text in segments.get(citation.ref, ()))
                for citation in action.citations):
-            _reject(task, step, "finish")
+            _reject(task, step, tool)
             return
         citations = []
         for citation in action.citations:
@@ -144,7 +155,13 @@ def _apply(task: AgentTask, step: int, evidence: Evidence, action: Action) -> No
             })
         task.result = {"text": action.text, "citations": citations}
         task.release(State.COMPLETED, "finished")
-        _record(task, step, "finish", "completed")
+        _record(task, step, tool, "completed")
+        if isinstance(action, ProposePrivateBrief):
+            assert scope.run is not None and scope.watch is not None
+            proposal = BriefAction(run_id=scope.run.id)
+            db.session.add(proposal)
+            if scope.watch.brief_mode == BriefMode.STANDING:
+                apply_replacement(scope.run, proposal, "standing")
         return
     if isinstance(action, Quiet):
         if evidence.comparison is not None:
@@ -192,7 +209,7 @@ def _publish(lease: Lease, step: int, action: Action | str) -> bool:
         if isinstance(action, str):
             _reject(task, step, "model", action)
         else:
-            _apply(task, step, evidence, action)
+            _apply(scope, step, evidence, action)
         if (
             task.state == State.FAILED and step < MAX_MODEL_CALLS
             and task.outcome in ("provider_error", "invalid_model_response", "invalid_tool_action")

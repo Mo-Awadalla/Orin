@@ -3,6 +3,12 @@ from enum import StrEnum
 from ..extensions import db
 
 
+class BriefMode(StrEnum):
+    NONE = "none"
+    PROPOSE = "propose"
+    STANDING = "standing"
+
+
 class Outcome(StrEnum):
     BASELINE = "baseline"
     UNCHANGED = "unchanged"
@@ -19,6 +25,7 @@ class Watch(db.Model):
     __table_args__ = (
         db.Index("ix_watches_owner_tenant", "owner_id", "tenant_id"),
         db.Index("uq_watches_confirmation", "owner_id", "tenant_id", "confirmation_key", unique=True),
+        db.CheckConstraint("brief_mode IN ('none', 'propose', 'standing')", name="ck_watches_brief_mode"),
         db.Index("ix_watches_due", "next_due_at", "id", postgresql_where=db.text("revoked_at IS NULL")),
     )
 
@@ -26,6 +33,7 @@ class Watch(db.Model):
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False)
     confirmation_key = db.Column(db.String(36))
+    brief_mode = db.Column(db.String(8), nullable=False, server_default="none")
     instruction = db.Column(db.String(2000), nullable=False)
     source_document_ids = db.Column(db.JSON, nullable=False)
     trigger = db.Column(db.JSON, nullable=False)
@@ -55,7 +63,8 @@ class WatchRun(db.Model):
             name="ck_watch_runs_task",
         ),
         db.CheckConstraint(
-            "(outcome IS NOT NULL AND outcome IN ('report', 'question') AND report IS NOT NULL AND citations IS NOT NULL) "
+            "(outcome IS NOT NULL AND outcome IN ('report', 'question') "
+            "AND report IS NOT NULL AND citations IS NOT NULL) "
             "OR ((outcome IS NULL OR outcome NOT IN ('report', 'question')) AND report IS NULL AND citations IS NULL)",
             name="ck_watch_runs_report",
         ),
@@ -64,9 +73,12 @@ class WatchRun(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     watch_id = db.Column(db.Integer, db.ForeignKey("watches.id", ondelete="CASCADE"), nullable=False)
     scheduled_for = db.Column(db.DateTime(timezone=True), nullable=False)
-    task_id = db.Column(db.String(32), db.ForeignKey("agent_tasks.id", name="fk_watch_runs_task_id", ondelete="CASCADE"))
+    task_id = db.Column(
+        db.String(32), db.ForeignKey("agent_tasks.id", name="fk_watch_runs_task_id", ondelete="CASCADE"),
+    )
     comparison = db.Column(db.JSON(none_as_null=True))
     source_revisions = db.Column(db.JSON(none_as_null=True))
+    brief_base_revision = db.Column(db.Integer)
     superseded = db.Column(db.Boolean, nullable=False, server_default=db.false())
     finished_at = db.Column(db.DateTime(timezone=True), nullable=False)
     outcome = db.Column(db.Enum(
@@ -75,4 +87,21 @@ class WatchRun(db.Model):
     ), nullable=False)
     report = db.Column(db.String(4000))
     citations = db.Column(db.JSON(none_as_null=True))
+
+
+class BriefAction(db.Model):
+    __tablename__ = "brief_actions"
+    __table_args__ = (
+        db.CheckConstraint(
+            "(revision IS NULL AND authority IS NULL AND applied_at IS NULL) OR "
+            "(revision IS NOT NULL AND revision > 0 AND authority IS NOT NULL AND "
+            "authority IN ('one_time', 'standing') AND applied_at IS NOT NULL)",
+            name="ck_brief_actions_receipt",
+        ),
+    )
+
+    run_id = db.Column(db.Integer, db.ForeignKey("watch_runs.id", ondelete="CASCADE"), primary_key=True)
+    revision = db.Column(db.Integer)
+    authority = db.Column(db.String(8))
+    applied_at = db.Column(db.DateTime(timezone=True))
 

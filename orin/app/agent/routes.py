@@ -4,11 +4,12 @@ from flask import Blueprint, jsonify, request
 
 from ..auth import authenticate_request, current_user
 from ..extensions import db
+from ..watches.briefs import apply_replacement, proposal_mode
+from ..watches.models import BriefAction, BriefMode
 from .evidence import lock_owner, lock_sources, versions
 from .models import AgentTask, State
 from .protocol import MAX_ANSWER, MAX_API_BYTES, MAX_GOAL, MAX_SOURCES, valid_text
 from .tasks import TaskScope, block_task, enqueue_task, lock_task, task_view, verified_evidence
-
 
 agent_bp = Blueprint("agent", __name__)
 
@@ -115,6 +116,29 @@ def answer_task(task_id: str):
     response = task.view()
     db.session.commit()
     return jsonify(response), 202
+
+
+@agent_bp.post("/tasks/<task_id>/approve-brief")
+def approve_brief(task_id: str):
+    if request.stream.read(1):
+        return _error("Approval takes no replacement or other arguments", 400)
+    scope = _owned_task(task_id)
+    if scope is None or proposal_mode(scope.watch, scope.run) != BriefMode.PROPOSE:
+        return _error("Brief proposal not found", 404)
+    action = db.session.get(BriefAction, scope.run.id)
+    if action is None:
+        return _error("Brief proposal not found", 404)
+    evidence = verified_evidence(scope)
+    if scope.task.state != State.COMPLETED or scope.task.result is None:
+        db.session.commit()
+        return _error("Brief proposal not found", 404)
+    if evidence is None or (
+        action.revision is None and not apply_replacement(scope.run, action, "one_time")
+    ):
+        db.session.commit()
+        return _error("The proposal evidence or base brief has changed", 409)
+    db.session.commit()
+    return "", 204
 
 
 @agent_bp.post("/tasks/<task_id>/sources/<int:document_id>/revoke")

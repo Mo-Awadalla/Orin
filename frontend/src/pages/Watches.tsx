@@ -3,15 +3,16 @@ import { Link } from "react-router";
 import { useAuth } from "../auth/AuthContext";
 import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
-import WatchHistory, { type AnswerAttempt } from "./WatchHistory";
+import WatchHistory, { type AnswerAttempt, type BriefApproval } from "./WatchHistory";
 import {
-  ApiError, answerWatchQuestion, createWatch, listDocuments, listWatches, revokeWatch,
-  type Document, type Watch, type WatchTrigger,
+  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, listDocuments, listWatches, revokeWatch,
+  type BriefMode, type Document, type Watch, type WatchTrigger,
 } from "../services/api";
 
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const sourceLimit = 16;
 const fieldClass = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus-visible:outline-2 focus-visible:outline-brand-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white";
+const selectClass = `${fieldClass} [color-scheme:light] dark:[color-scheme:dark]`;
 const panelClass = "min-w-0 rounded-xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]";
 const muted = "text-sm text-gray-600 dark:text-gray-400";
 const secondary = "rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-brand-500 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-white/5";
@@ -20,12 +21,27 @@ const outcomes: Record<string, string> = {
   quiet: "Nothing to report", report: "Report available", question: "Question for you",
   incomplete: "Incomplete coverage", failed: "Check failed",
 };
+const briefPermissions: Record<BriefMode, { label: string; description: string }> = {
+  none: {
+    label: "Report only",
+    description: "Orin cannot replace your private working brief for this watch.",
+  },
+  propose: {
+    label: "Propose for one-time approval",
+    description: "Orin may rebuild the private working brief for this watch from the selected sources. Each replacement needs your approval.",
+  },
+  standing: {
+    label: "Replace automatically on source changes",
+    description: "After a source change, Orin may rebuild this watch’s private working brief from the selected sources without asking. It does not preserve the previous text.",
+  },
+};
 
 type Review = {
   key: string;
   instruction: string;
   sources: readonly Document[];
   trigger: WatchTrigger;
+  briefMode: BriefMode;
 };
 
 type Setup =
@@ -45,6 +61,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   const [instruction, setInstruction] = useState("");
   const [selected, setSelected] = useState<Document[]>([]);
   const [kind, setKind] = useState<WatchTrigger["kind"]>("on_change");
+  const [briefMode, setBriefMode] = useState<BriefMode>("none");
   const [weekday, setWeekday] = useState(0);
   const [time, setTime] = useState("");
   const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
@@ -112,6 +129,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
       key,
       instruction: instruction.trim(), sources: selected,
       trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: zone.trim() },
+      briefMode,
     } });
   }
 
@@ -125,6 +143,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
       ({ existed } = await createWatch(token, review.key, {
         instruction: review.instruction, source_document_ids: review.sources.map(({ id }) => id),
         trigger: review.trigger,
+        brief_mode: review.briefMode,
       }));
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) {
@@ -139,6 +158,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     }
     setInstruction("");
     setSelected([]);
+    setBriefMode("none");
     setSetup({ state: "edit" });
     setNotice(existed ? "This watch was already confirmed. Check its current status." : "Watch started.");
     await onChange();
@@ -197,14 +217,18 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
           </fieldset>
           <label className="grid gap-1.5 text-sm font-medium">
             When should Orin check?
-            <select className={fieldClass} value={kind} onChange={(e) => setKind(e.target.value === "weekly" ? "weekly" : "on_change")}>
+            <select className={selectClass} value={kind} onChange={(e) => {
+              const next = e.target.value === "weekly" ? "weekly" : "on_change";
+              setKind(next);
+              if (next === "weekly" && briefMode === "standing") setBriefMode("none");
+            }}>
               <option value="on_change">When a selected source changes</option>
               <option value="weekly">Every week</option>
             </select>
           </label>
           {kind === "weekly" && <div className="grid gap-3 sm:grid-cols-3">
             <label className="grid gap-1.5 text-sm font-medium">Weekday
-              <select className={fieldClass} value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+              <select className={selectClass} value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
                 {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
               </select>
             </label>
@@ -215,6 +239,22 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               <input className={fieldClass} required value={zone} onChange={(e) => setZone(e.target.value)} />
             </label>
           </div>}
+          <div className="grid gap-1.5">
+            <label htmlFor="watch-brief-mode" className="text-sm font-medium">Private brief permission</label>
+            <select id="watch-brief-mode" className={selectClass} value={briefMode}
+              aria-describedby={kind === "weekly" ? "weekly-brief-permission" : undefined}
+              onChange={(e) => {
+                const value = e.target.value;
+                setBriefMode(value === "propose" || (kind === "on_change" && value === "standing") ? value : "none");
+              }}>
+              <option value="none">{briefPermissions.none.label}</option>
+              <option value="propose">{briefPermissions.propose.label}</option>
+              {kind === "on_change" && <option value="standing">{briefPermissions.standing.label}</option>}
+            </select>
+            {kind === "weekly" && <p id="weekly-brief-permission" className={muted}>
+              Automatic replacement is available only for watches that run when a source changes.
+            </p>}
+          </div>
           <div><Button size="sm">Review watch</Button></div>
         </form>
       ) : (
@@ -226,7 +266,14 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               {setup.review.sources.map((doc) => <li key={doc.id} className="wrap-anywhere">{doc.original_name} #{doc.id}</li>)}
             </ul></dd></div>
             <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(setup.review.trigger)}</dd></div>
-            <div><dt className="font-medium">Allowed responses</dt><dd className="mt-1">Report a finding, ask you a question, or stay quiet. No edits or external messages.</dd></div>
+            <div><dt className="font-medium">Allowed responses</dt><dd className="mt-1">Report a finding, ask you a question, or stay quiet.</dd></div>
+            <div>
+              <dt className="font-medium">Private brief permission: {briefPermissions[setup.review.briefMode].label}</dt>
+              <dd className="mt-1 space-y-1">
+                <p>{briefPermissions[setup.review.briefMode].description}</p>
+                <p>Orin cannot edit source documents or another watch, or send external messages.</p>
+              </dd>
+            </div>
             <div><dt className="font-medium">Recipient</dt><dd className="mt-1">Only you, in Orin.</dd></div>
           </dl>
           <div className="flex flex-wrap gap-2">
@@ -234,6 +281,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               if (setup.state === "uncertain") {
                 setInstruction("");
                 setSelected([]);
+                setBriefMode("none");
               }
               setSetup({ state: "edit" });
               setError("");
@@ -258,6 +306,7 @@ function WatchList({ token }: { token: string }) {
   const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
   const [openHistory, setOpenHistory] = useState<number | null>(null);
   const [answerAttempt, setAnswerAttempt] = useState<AnswerAttempt | null>(null);
+  const [briefApproval, setBriefApproval] = useState<BriefApproval | null>(null);
   const refresh = useCallback(async () => {
     const request = ++latestRequest.current;
     setError("");
@@ -306,6 +355,23 @@ function WatchList({ token }: { token: string }) {
     setAnswerAttempt({ ...scope, state: "settled", message: text });
   }
 
+  async function approveBrief(watchId: number, taskId: string) {
+    if (briefApproval?.state === "applying") return;
+    const scope = { watchId, taskId };
+    setBriefApproval({ ...scope, state: "applying" });
+    let text: string;
+    try {
+      await approvePrivateBrief(token, taskId);
+      text = "Replacement applied to your private working brief.";
+    } catch (error) {
+      const status = error instanceof ApiError ? error.status : null;
+      text = status === 409 ? "This proposal is stale. No new brief revision was applied."
+        : status === 404 ? "This proposal is no longer available."
+        : "Orin could not confirm the replacement. Check the refreshed history before trying again.";
+    }
+    setBriefApproval({ ...scope, state: "settled", message: text });
+  }
+
   return (
     <div className="grid items-start gap-5 xl:grid-cols-2">
       <WatchSetup token={token} onChange={refresh} />
@@ -323,6 +389,7 @@ function WatchList({ token }: { token: string }) {
               <p className="text-sm font-semibold whitespace-pre-wrap wrap-anywhere">{watch.instruction}</p>
               <p className={muted}>{timing(watch.trigger)}</p>
               <p className={`${muted} wrap-anywhere`}>Source IDs {watch.source_document_ids.map((id) => `#${id}`).join(", ")}</p>
+              <p className={muted}>Private brief permission: {briefPermissions[watch.brief_mode].label}</p>
               {watch.revoked_at ? <p className={muted}>Revoked</p> : <>
                 <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
                 {watch.last_checked_at && <p className={muted}>Last checked <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
@@ -334,9 +401,13 @@ function WatchList({ token }: { token: string }) {
                 </button>
                 {openHistory === watch.id && revoking !== watch.id && <WatchHistory token={token} watchId={watch.id} outcomes={outcomes}
                   attempt={answerAttempt?.watchId === watch.id ? answerAttempt : null} sending={answerAttempt?.state === "sending"}
-                  onAnswer={(taskId, questionId, value) => void answer(watch.id, taskId, questionId, value)} />}
+                  onAnswer={(taskId, questionId, value) => void answer(watch.id, taskId, questionId, value)}
+                  briefMode={watch.brief_mode} briefApproval={briefApproval}
+                  onApproveBrief={(taskId) => void approveBrief(watch.id, taskId)} />}
                 {confirmRevoke === watch.id ? <div className="space-y-2">
-                  <p className={muted}>Revoking stops future checks and removes access to previous results.</p>
+                  <p className={muted}>{watch.brief_mode === "none"
+                    ? "Revoking stops future checks and removes access to previous results."
+                    : "Revoking stops future checks and removes access to previous results and this watch’s private working brief."}</p>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className={secondary} disabled={revoking !== null} onClick={() => setConfirmRevoke(null)}>Keep watch</button>
                     <button type="button" className={secondary} disabled={revoking !== null} onClick={() => revoke(watch.id)}>

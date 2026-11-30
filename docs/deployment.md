@@ -98,11 +98,17 @@ To roll back the shared-agent watch release:
 Restoring a pre-upgrade backup instead discards every write since the backup.
 Neither option preserves reports or questions created by the newer watch worker.
 
+To roll back only private brief support, stop the API and workers, back up the
+database, and downgrade to `0014_watch_confirmation`. This removes standing
+permission and the brief's application history. Prior proposals and applied
+text appear as ordinary private watch reports. Upgrading again does not restore
+approval history or standing permission.
+
 ## 6. Run proactive watches
 
 A watch is a standing instruction over explicitly selected Orin documents. The
 worker checks those documents after the user leaves. Results stay private to
-the watch owner. The watch never edits a document or sends a message.
+the watch owner. A watch never edits an uploaded document or sends a message.
 
 The watch worker checks the clock and selected documents, then queues a task
 for the same agent that handles direct requests. Only the agent worker sends
@@ -124,8 +130,20 @@ Outside Compose, apply migrations and run `flask --app run.py watches work`
 and `flask --app run.py agent work` in separate processes. The Redis and OCR
 workers still handle document processing.
 
-In the dashboard, open **Watches**, review the instruction, sources, and
-schedule, then select **Confirm and start watch**.
+In the dashboard, open **Watches** and choose whether Orin can replace this
+watch's private working brief:
+
+- **Report only.** No brief changes. This is the default.
+- **Propose for one-time approval.** Review the entire replacement and its
+  sources in **View runs**. Select **Apply once** to approve that proposal.
+- **Replace automatically on source changes.** Confirm standing permission for
+  this watch's brief. This option only appears for on-change watches.
+
+Review the instruction, sources, schedule, and permission. Then select
+**Confirm and start watch**.
+
+Approval applies to the exact proposal, not to later replacements. A changed
+source or a newer brief version invalidates a pending proposal.
 
 Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
 
@@ -137,6 +155,10 @@ Call `POST /api/v1/watches` with a user bearer token and a confirmed watch:
   "confirmed": true
 }
 ```
+
+To opt in to brief updates over the API, set `brief_mode` to `propose` or
+`standing`. Omit the field or use `none` for reports and questions only.
+`GET /api/v1/watches` returns the selected `brief_mode`.
 
 If you might retry the request, send an `Idempotency-Key` header with a
 canonical UUID. Use the same key and definition for every retry. Orin returns
@@ -175,6 +197,10 @@ through the agent endpoints below. If the documents change, earlier reports and
 questions remain readable with `superseded: true` while you retain access to
 the sources. Superseded questions cannot resume. A queued or running task on
 an older snapshot stops without publishing a result.
+For a brief proposal, the run also includes `brief_action`. Its `state` is
+`pending`, `applied`, `stale`, or `unavailable`. Applied replacements record the
+`revision` and `authority`; `current` identifies the installed, readable revision.
+
 The `0012_watch_source_revisions` migration marks older reports and questions
 superseded because they have no recorded source revision. It recovers the
 baseline from the last successful result or the before snapshot of a later
@@ -222,6 +248,7 @@ Use a user bearer token for these requests. A shared API key cannot own a task.
 | `POST /api/v1/agent/tasks` | Send `goal` and `source_document_ids` to queue a task. |
 | `GET /api/v1/agent/tasks/<id>` | Inspect state, tool activity, a pending question, or a cited result. |
 | `POST /api/v1/agent/tasks/<id>/answer` | Send `question_id` and `answer` to continue a waiting task. |
+| `POST /api/v1/agent/tasks/<id>/approve-brief` | Send no body. Apply the exact replacement or replay a current approval with `204`. Stale evidence returns `409`; an unavailable proposal returns `404`. |
 | `POST /api/v1/agent/tasks/<id>/sources/<document_id>/revoke` | Withdraw the task's access to a selected source. |
 
 The worker allows up to 16 selected documents and 12 model calls per task,

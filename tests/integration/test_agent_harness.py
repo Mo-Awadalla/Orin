@@ -28,6 +28,7 @@ PASSAGE = "The revised deadline is 10 business days. Reference ALOC-2941."
 QUESTION = "Which deadline applies here? Reference ALOC-2941."
 ANSWER = "Use the revised deadline."
 WATCH_CHANGE = "Tell me when the filing decision changes."
+WATCH_BRIEF = "Prepare the filing decision brief."
 WATCH_DIGEST = "Give me a Friday digest of unresolved items."
 PREVIOUS_DECISION = "The filing decision is to wait for review."
 CURRENT_DECISION = "The filing decision is to proceed on Friday."
@@ -105,7 +106,7 @@ def provider(monkeypatch):
                 tool, args = "read_passage", {"ref": "a" * 64}
             elif goal == "Try quiet without evidence":
                 tool, args = "quiet", {}
-            elif goal == WATCH_CHANGE:
+            elif goal in (WATCH_CHANGE, WATCH_BRIEF):
                 passages = {row["ref"]: row for row in results if "text" in row}
                 cited = {}
                 for ref, row in passages.items():
@@ -115,7 +116,8 @@ def provider(monkeypatch):
                         cited[row["version"]] = {"ref": ref, "quote": quote}
                 if "before" in cited and "after" in cited:
                     citations = [cited["before"], cited["after"]]
-                    tool, args = "finish", {"text": " ".join(item["quote"] for item in citations), "citations": citations}
+                    tool = "propose_private_brief" if goal == WATCH_BRIEF else "finish"
+                    args = {"text": " ".join(item["quote"] for item in citations), "citations": citations}
                 elif not results:
                     tool, args = "search_documents", {"query": "filing decision"}
                 else:
@@ -420,11 +422,14 @@ def standing_watch(agent_app):
         response = client.patch(document, headers=owner, json=fields)
         assert response.status_code == 200, response.json
 
-    def create(goal=WATCH_CHANGE, trigger=None):
-        response = client.post(watches, headers=owner, json={
+    def create(goal=WATCH_CHANGE, trigger=None, *, brief_mode=None):
+        definition = {
             "instruction": goal, "source_document_ids": [doc], "confirmed": True,
             "trigger": trigger or {"kind": "on_change"},
-        })
+        }
+        if brief_mode is not None:
+            definition["brief_mode"] = brief_mode
+        response = client.post(watches, headers=owner, json=definition)
         assert response.status_code == 201, response.json
         watch_id = response.json["id"]
 
@@ -474,6 +479,26 @@ def test_watch_keeps_last_unreported_decision(standing_watch, provider, interrup
     assert {item["version"]: item["quote"] for item in result["citations"]} == {
         "before": PREVIOUS_DECISION, "after": CURRENT_DECISION,
     }
+
+
+def test_restored_baseline_keeps_an_observation_without_publishing_stale_content(standing_watch, provider):
+    client, owner, _, edit, create = standing_watch
+    requests, _, _ = provider
+    edit(review_notes=PREVIOUS_DECISION)
+    observe = create()
+    with worker("watches"):
+        observe()
+        edit(review_notes=CURRENT_DECISION)
+        _, runs = observe()
+        queued = next(run for run in runs if run["task_id"])
+        assert queued["state"] == "queued"
+        edit(review_notes=PREVIOUS_DECISION)
+        _, runs = observe()
+    observed = next(run for run in runs if run["id"] == queued["id"])
+    assert observed["state"] == "blocked" and observed["superseded"]
+    assert observed["report"] is None and observed["citations"] == []
+    task = client.get(f"{TASKS}/{queued['task_id']}", headers=owner).json
+    assert task["outcome"] == "source_superseded" and not requests
 
 
 def test_observed_superseded_question_never_resumes_after_content_is_restored(standing_watch, provider):
@@ -872,6 +897,80 @@ def test_watch_confirmation_reuses_only_the_reviewed_definition(agent_app):
     replay = client.post(url, headers=headers, json=definition)
     assert replay.status_code == 200 and replay.json["id"] == watch_id
     assert client.get(f"{url}/{watch_id}/runs", headers=owner).status_code == 404
+
+
+@pytest.mark.parametrize("mode", ["propose", "standing", "none"])
+def test_private_brief_respects_exact_watch_authority(agent_app, standing_watch, provider, mode):
+    client, owner, peer, doc, _ = agent_app
+    _, _, _, edit, create = standing_watch
+    edit(review_notes=PREVIOUS_DECISION)
+    observe = create(WATCH_BRIEF, brief_mode=mode)
+
+    with worker("watches"), worker():
+        record, _ = observe()
+        history = f"/api/v1/watches/{record['id']}/runs"
+        edit(review_notes=CURRENT_DECISION)
+        _, runs = observe()
+        task_id = next(run["task_id"] for run in runs if run["task_id"])
+        approve = f"{TASKS}/{task_id}/approve-brief"
+        state = "failed" if mode == "none" else "completed"
+        wait_for(client, owner, task_id, state)
+        result = next(run for run in client.get(history, headers=owner).json["runs"] if run["task_id"] == task_id)
+        if mode == "none":
+            assert result.get("brief_action") is None
+            assert client.post(approve, headers=owner).status_code == 404
+            return
+
+        assert result["report"] == f"{PREVIOUS_DECISION} {CURRENT_DECISION}"
+        assert {citation["version"] for citation in result["citations"]} == {"before", "after"}
+        assert client.post(approve, headers=peer).status_code == 404
+        if mode == "propose":
+            assert result["brief_action"]["state"] == "pending"
+            assert not result["brief_action"]["current"]
+            assert client.post(approve, headers=owner).status_code == 204
+            assert client.post(approve, headers=owner).status_code == 204
+        result = next(run for run in client.get(history, headers=owner).json["runs"] if run["task_id"] == task_id)
+        assert result["brief_action"] == {
+            "state": "applied", "revision": 1, "current": True,
+            "authority": "one_time" if mode == "propose" else "standing",
+        }
+        assert client.get(f"/api/v1/documents/{doc}", headers=owner).json["extracted_text"] == PASSAGE
+
+        edit(review_notes=NEXT_DECISION)
+        _, runs = observe()
+        later = next(run["task_id"] for run in runs if run["task_id"] and run["task_id"] != task_id)
+        wait_for(client, owner, later, "completed")
+        result = next(run for run in client.get(history, headers=owner).json["runs"] if run["task_id"] == later)
+        if mode == "standing":
+            assert result["brief_action"]["revision"] == 2 and result["brief_action"]["current"]
+        else:
+            assert result["brief_action"]["state"] == "pending"
+            assert client.post(approve, headers=owner).status_code == 409
+            edit(review_notes="This later review withdrew the listed filing decision.")
+            edit(review_notes=NEXT_DECISION)
+            assert client.post(f"{TASKS}/{later}/approve-brief", headers=owner).status_code == 409
+            stale = next(run for run in client.get(history, headers=owner).json["runs"] if run["task_id"] == later)
+            assert stale["brief_action"]["state"] == "stale"
+
+        with client.application.app_context():
+            original_tenant = db.session.get(Document, doc).tenant_id
+            other = Tenant(name="Fictional other office", slug="fictional-other-office")
+            db.session.add(other)
+            db.session.flush()
+            db.session.execute(update(Document).where(Document.id == doc).values(tenant_id=other.id))
+            db.session.commit()
+            db.session.execute(update(Document).where(Document.id == doc).values(tenant_id=original_tenant))
+            db.session.commit()
+        for row in client.get(history, headers=owner).json["runs"]:
+            assert row["report"] is None and row["citations"] == []
+            assert not row.get("brief_action", {}).get("current")
+        blocked = client.get(f"{TASKS}/{task_id}", headers=owner).json
+        assert blocked["outcome"] == "source_access_changed"
+        assert PREVIOUS_DECISION not in blocked["result"]["text"]
+
+        assert client.post(f"/api/v1/watches/{record['id']}/revoke", headers=owner).status_code == 204
+        assert client.get(history, headers=owner).status_code == 404
+        assert client.post(f"{TASKS}/{later}/approve-brief", headers=owner).status_code == 404
 
 
 @pytest.mark.parametrize("legacy_state", ["first_claim", "backoff", "retry_claim"])

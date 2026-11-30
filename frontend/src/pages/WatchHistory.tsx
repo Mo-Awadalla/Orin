@@ -1,19 +1,55 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import Button from "../components/ui/button/Button";
-import { ApiError, listWatchRuns, type WatchRun } from "../services/api";
+import { ApiError, listWatchRuns, type BriefAction, type BriefMode, type WatchRun } from "../services/api";
 
 const metadata = "text-sm text-gray-600 dark:text-gray-400";
+const supersededWarning = "Superseded by newer evidence. Do not rely on this as current.";
+const briefStates: Record<BriefAction["state"], string> = {
+  pending: "Proposed private brief replacement",
+  applied: "Private brief replacement applied",
+  stale: "Stale private brief proposal",
+  unavailable: "Private brief unavailable",
+};
 
 type History =
   | { status: "loading" }
-  | { status: "loaded"; runs: WatchRun[] }
+  | { status: "loaded"; runs: WatchRun[]; approval: BriefApproval | null }
   | { status: "error"; text: string };
 
 export type AnswerAttempt = { watchId: number; questionId: string } & (
   | { state: "sending" }
   | { state: "settled"; message: string }
 );
+
+export type BriefApproval = { watchId: number; taskId: string } & (
+  | { state: "applying" }
+  | { state: "settled"; message: string }
+);
+
+function RunEvidence({ run }: { run: WatchRun }) {
+  const text = run.question?.text ?? run.report;
+  return <>
+    {text && <p className="whitespace-pre-wrap text-sm wrap-anywhere">{text}</p>}
+    {run.citations.length > 0 && <ul className="space-y-2" aria-label="Source citations">
+      {run.citations.map((citation, index) => <li key={`${citation.ref}:${index}`} className="border-l border-gray-300 pl-3 dark:border-gray-700">
+        <p className="text-sm font-medium wrap-anywhere">{citation.name ?? `Document #${citation.document_id}`}</p>
+        <Link to={`/documents/${citation.document_id}`} className="text-sm font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400">
+          Open current document
+        </Link>
+        {citation.version && <span className={metadata}> · {citation.version === "before" ? "Before the change" : "At this check"}</span>}
+        <blockquote className="mt-1 whitespace-pre-wrap text-sm wrap-anywhere">{citation.quote}</blockquote>
+      </li>)}
+    </ul>}
+  </>;
+}
+
+function BriefReceipt({ action }: { action: BriefAction }) {
+  if (action.revision === null || action.authority === null) return null;
+  return <p className={metadata}>
+    Revision {action.revision}. Applied {action.authority === "standing" ? "under standing permission." : "with one-time approval."}
+  </p>;
+}
 
 function Clarification({ answer, change, disabled, sending, send }: {
   answer: string;
@@ -39,18 +75,32 @@ function Clarification({ answer, change, disabled, sending, send }: {
   );
 }
 
-export default function WatchHistory({ token, watchId, outcomes, attempt, sending, onAnswer }: {
+export default function WatchHistory({
+  token, watchId, outcomes, attempt, sending, onAnswer, briefMode, briefApproval, onApproveBrief,
+}: {
   token: string;
   watchId: number;
   outcomes: Record<string, string>;
   attempt: AnswerAttempt | null;
   sending: boolean;
   onAnswer: (taskId: string, questionId: string, answer: string) => void;
+  briefMode: BriefMode;
+  briefApproval: BriefApproval | null;
+  onApproveBrief: (taskId: string) => void;
 }) {
   const [history, setHistory] = useState<History>({ status: "loading" });
   const [revision, setRevision] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const historyHeading = useRef<HTMLHeadingElement>(null);
   const settled = attempt?.state === "settled" ? attempt : null;
+  const applying = briefApproval?.state === "applying";
+  const approvalSettled = briefApproval?.state === "settled" && briefApproval.watchId === watchId ? briefApproval : null;
+  const refreshingApproval = history.status === "loaded" && history.approval !== approvalSettled;
+  const latestBrief = history.status === "loaded" ? history.runs.reduce<WatchRun | undefined>((latest, run) => {
+    const revision = run.brief_action?.revision ?? 0;
+    return revision > (latest?.brief_action?.revision ?? 0) ? run : latest;
+  }, undefined) : undefined;
+  const latestAction = latestBrief?.brief_action;
 
   function reload() {
     setHistory({ status: "loading" });
@@ -61,46 +111,65 @@ export default function WatchHistory({ token, watchId, outcomes, attempt, sendin
     setHistory({ status: "loading" });
     const controller = new AbortController();
     listWatchRuns(token, watchId, controller.signal)
-      .then(({ runs }) => { if (!controller.signal.aborted) setHistory({ status: "loaded", runs }); })
+      .then(({ runs }) => {
+        if (!controller.signal.aborted) setHistory({ status: "loaded", runs, approval: approvalSettled });
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         const unavailable = error instanceof ApiError && (error.status === 404 || error.status === 401 || error.status === 403);
         setHistory({ status: "error", text: unavailable ? "This run history is no longer available." : "Unable to load run history. Refresh to try again." });
       });
     return () => controller.abort();
-  }, [revision, settled, token, watchId]);
+  }, [revision, settled, approvalSettled, token, watchId]);
 
   return (
     <section id={`watch-history-${watchId}`} className="space-y-3 border-t border-gray-200 pt-3 dark:border-gray-800" aria-label="Run history">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Run history</h3>
-        <Button variant="outline" size="sm" disabled={history.status === "loading" || sending} onClick={reload}>Refresh history</Button>
+        <h3 ref={historyHeading} tabIndex={-1} className="text-sm font-semibold">Run history</h3>
+        <Button variant="outline" size="sm" disabled={history.status === "loading" || refreshingApproval || sending || applying} onClick={reload}>Refresh history</Button>
       </div>
       {settled && history.status !== "error" && <p role="status" className={metadata}>{settled.message}</p>}
-      {history.status === "loading" ? <p role="status" className={metadata}>Loading history…</p>
+      {approvalSettled && history.status !== "error" && <p role="status" className={metadata}>{approvalSettled.message}</p>}
+      {history.status === "loaded" && !refreshingApproval && briefMode !== "none" && <div className="space-y-2 border-b border-gray-200 pb-3 dark:border-gray-800">
+        <h4 className="text-sm font-semibold">Current private brief</h4>
+        {latestBrief && latestAction ? <>
+          <BriefReceipt action={latestAction} />
+          {latestBrief.superseded && <p className={metadata}>{supersededWarning}</p>}
+          {latestAction.current && latestAction.state === "applied" && latestBrief.report
+            ? <RunEvidence run={latestBrief} />
+            : <p className={metadata}>The latest applied revision is unavailable. No older revision is shown as current.</p>}
+        </> : <p className={metadata}>No replacement has been applied to this watch’s private working brief yet.</p>}
+      </div>}
+      {history.status === "loading" || refreshingApproval ? <p role="status" className={metadata}>Loading history…</p>
         : history.status === "error" ? <p role="alert" className={metadata}>{history.text}</p>
         : history.runs.length === 0 ? <p className={metadata}>No checks have run yet.</p>
         : <ol className="divide-y divide-gray-200 dark:divide-gray-800">
           {history.runs.map((run) => {
             const task = run.task_id;
             const question = run.question;
+            const action = run.brief_action;
             return <li key={run.id} className="space-y-2 py-3">
               <p className="text-sm font-semibold">
-                {run.state === "running" ? "Checking sources" : outcomes[run.outcome] ?? "Status unavailable"}
+                {action ? briefStates[action.state]
+                  : run.state === "running" ? "Checking sources"
+                  : run.superseded && run.state === "blocked" ? "Superseded before completion"
+                  : outcomes[run.outcome] ?? "Status unavailable"}
               </p>
               <p className={metadata}>Scheduled <time dateTime={run.scheduled_for}>{new Date(run.scheduled_for).toLocaleString()}</time></p>
-              {run.superseded && <p className={metadata}>Superseded by newer evidence. Do not rely on this as current.</p>}
-              {(question?.text ?? run.report) && <p className="whitespace-pre-wrap text-sm wrap-anywhere">{question?.text ?? run.report}</p>}
-              {run.citations.length > 0 && <ul className="space-y-2" aria-label="Source citations">
-                {run.citations.map((citation, index) => <li key={`${citation.ref}:${index}`} className="border-l border-gray-300 pl-3 dark:border-gray-700">
-                  <p className="text-sm font-medium wrap-anywhere">{citation.name ?? `Document #${citation.document_id}`}</p>
-                  <Link to={`/documents/${citation.document_id}`} className="text-sm font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400">
-                    Open current document
-                  </Link>
-                  {citation.version && <span className={metadata}> · {citation.version === "before" ? "Before the change" : "At this check"}</span>}
-                  <blockquote className="mt-1 whitespace-pre-wrap text-sm wrap-anywhere">{citation.quote}</blockquote>
-                </li>)}
-              </ul>}
+              {action && <BriefReceipt action={action} />}
+              {action?.state === "applied" && !action.current && <p className={metadata}>Replaced by a later revision.</p>}
+              {run.superseded && <p className={metadata}>{supersededWarning}</p>}
+              {action?.state === "stale" && <p className={metadata}>This proposal can no longer be applied.</p>}
+              {action?.state !== "unavailable" && !action?.current && <RunEvidence run={run} />}
+              {action?.state === "pending" && briefMode === "propose" && !run.superseded && task && run.report && run.citations.length > 0 && <>
+                <p className={metadata}>Apply this exact replacement to your private working brief for this watch only. Future proposals still need your approval.</p>
+                <Button size="sm" disabled={applying} onClick={() => {
+                  historyHeading.current?.focus();
+                  onApproveBrief(task);
+                }}>
+                  {applying && briefApproval.taskId === task ? "Applying…" : "Apply once"}
+                </Button>
+              </>}
               {question && task && !run.superseded && <Clarification key={question.id}
                 answer={drafts[question.id] ?? ""} disabled={sending}
                 sending={attempt?.state === "sending" && attempt.questionId === question.id}
