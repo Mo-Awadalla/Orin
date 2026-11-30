@@ -64,6 +64,9 @@ class AgentTask(db.Model):
         if self.state != State.WAITING:
             return None
         turn = self.turns[-1]
+        if turn["tool"] == "report_open_items":
+            citation = turn["items"][turn["index"]]["citation"]
+            return {"id": turn["id"], "text": citation["quote"], "kind": "item_status", "citation": citation}
         return {"id": turn["id"], "text": turn["text"]}
 
     def view(self) -> dict:

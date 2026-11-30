@@ -389,6 +389,7 @@ export type WatchTrigger =
   | { kind: "weekly"; weekday: number; time: string; timezone: string };
 
 export type BriefMode = "none" | "propose" | "standing";
+export type WatchReportMode = "summary" | "open_items";
 
 type WatchCoverage =
   | { kind: "complete" | "size_limit" | "access_unavailable" }
@@ -399,11 +400,13 @@ export interface WatchDefinition {
   source_document_ids: number[];
   trigger: WatchTrigger;
   brief_mode?: BriefMode;
+  report_mode?: WatchReportMode;
 }
 
 export interface Watch extends WatchDefinition {
   id: number;
   brief_mode: BriefMode;
+  report_mode: WatchReportMode;
   next_due_at: string;
   last_checked_at: string | null;
   last_full_coverage_at: string | null;
@@ -440,10 +443,10 @@ export interface WatchCitation {
   version?: "before" | "after";
 }
 
-export interface WatchQuestion {
-  id: string;
-  text: string;
-}
+export type WatchQuestion = { id: string; text: string } & (
+  | { kind?: undefined }
+  | { kind: "item_status"; citation: WatchCitation }
+);
 
 export interface BriefAction {
   state: "pending" | "applied" | "stale" | "unavailable";

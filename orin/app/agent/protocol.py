@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from enum import StrEnum
 
 MAX_MODEL_CALLS = 12
 MAX_SOURCES = 16
@@ -24,6 +25,9 @@ SYSTEM_PROMPT = (
     "a justified answer, use ask_user for the specific clarification or decision the owner can supply. "
     "Do not conclude the task, propose a replacement, or stay quiet while the clarification is needed. "
     "Otherwise do not ask. "
+)
+
+SUMMARY_INSTRUCTIONS = (
     "In finish, cite document claims with references you read and exact, non-empty verbatim quotes. "
     "Distinguish what sources say from your conclusions. Do not invent evidence. "
     "Use quiet when no user-facing result is warranted."
@@ -51,6 +55,22 @@ class Citation:
     quote: str
 
 
+class ItemStatus(StrEnum):
+    OPEN = "open"
+    RESOLVED = "resolved"
+    UNCERTAIN = "uncertain"
+
+
+@dataclass(frozen=True)
+class CitedItem(Citation):
+    status: ItemStatus
+
+
+@dataclass(frozen=True)
+class ReportOpenItems:
+    items: tuple[CitedItem, ...]
+
+
 @dataclass(frozen=True)
 class Finish:
     text: str
@@ -67,7 +87,7 @@ class Quiet:
     pass
 
 
-Action = SearchDocuments | ReadPassage | AskUser | Finish | Quiet
+Action = SearchDocuments | ReadPassage | AskUser | Finish | Quiet | ReportOpenItems
 
 
 def _object(**properties):
@@ -93,13 +113,17 @@ _CITED_RESULT = _object(
                "minItems": 1, "maxItems": MAX_CITATIONS},
 )
 
-TOOLS = [
+_RESEARCH_TOOLS = [
     _tool("search_documents", "Search scoped, clean extracted text for ranked passage references.",
           _object(query=_string(MAX_QUERY))),
     _tool("read_passage", "Read a passage using a reference issued by search in this task.",
           _object(ref=_string(REF_LENGTH))),
     _tool("ask_user", "Pause for a specific fact, clarification, or decision the owner can provide to finish the task.",
           _object(question=_string(MAX_QUESTION))),
+]
+
+TOOLS = [
+    *_RESEARCH_TOOLS,
     _tool("finish", "Return a result with exact quotes from passages read in this task.", _CITED_RESULT),
     _tool("quiet", "Complete without a user-facing result.", _object()),
 ]
@@ -109,6 +133,18 @@ BRIEF_TOOLS = [*TOOLS, _tool(
     "Propose the full replacement for this watch's private brief. Cite it exactly as for finish. "
     "Use this tool to update the brief; use finish for a report that leaves the brief unchanged.",
     _CITED_RESULT,
+)]
+
+OPEN_ITEM_TOOLS = [*_RESEARCH_TOOLS, _tool(
+    "report_open_items",
+    "Classify individual items using exact excerpts from current passages you read. "
+    "Include uncertain items for owner review. Return an empty list if no items qualify.",
+    _object(items={
+        "type": "array", "maxItems": MAX_CITATIONS,
+        "items": _object(
+            ref=_string(REF_LENGTH), quote=_string(MAX_QUOTE), status={"type": "string", "enum": list(ItemStatus)},
+        ),
+    }),
 )]
 
 
@@ -155,6 +191,14 @@ def _parse_action(tool: str, args: object) -> Action:
             return result_type(_text(result["text"], MAX_RESULT), tuple(
                 Citation(_ref(citation["ref"]), _text(citation["quote"], MAX_QUOTE))
                 for citation in (_fields(item, "ref", "quote") for item in citations)
+            ))
+        case "report_open_items":
+            items = _fields(args, "items")["items"]
+            if not isinstance(items, list) or len(items) > MAX_CITATIONS:
+                raise ValueError("Invalid items")
+            return ReportOpenItems(tuple(
+                CitedItem(_ref(item["ref"]), _text(item["quote"], MAX_QUOTE), ItemStatus(item["status"]))
+                for item in (_fields(value, "ref", "quote", "status") for value in items)
             ))
         case "quiet":
             _fields(args)

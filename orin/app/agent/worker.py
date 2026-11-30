@@ -1,23 +1,31 @@
 from dataclasses import dataclass
+from itertools import combinations
 from uuid import uuid4
 
 from ..extensions import db
 from ..watches.briefs import apply_replacement, proposal_mode
-from ..watches.models import BriefAction, BriefMode
+from ..watches.models import BriefAction, BriefMode, ReportMode
 from .evidence import Evidence, Locator
+from .item_reports import publish_or_review
 from .models import AgentTask, State
 from .protocol import (
     BRIEF_TOOLS,
     MAX_MODEL_CALLS,
     MAX_REQUEST_BYTES,
+    MAX_RESULT,
+    OPEN_ITEM_TOOLS,
+    SUMMARY_INSTRUCTIONS,
     SYSTEM_PROMPT,
     TOOLS,
     Action,
     AskUser,
+    Citation,
     Finish,
+    ItemStatus,
     ProposePrivateBrief,
     Quiet,
     ReadPassage,
+    ReportOpenItems,
     SearchDocuments,
     encode,
     parse_action,
@@ -40,19 +48,30 @@ def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
     }
 
 
-def _messages(task: AgentTask, evidence: Evidence) -> list[dict]:
+def _messages(task: AgentTask, evidence: Evidence, open_items: bool) -> list[dict]:
     issued = _issued(task, evidence)
     texts = evidence.read({
         turn["ref"]: issued[turn["ref"]] for turn in task.turns if turn["tool"] == "read_passage"
     })
     instructions = SYSTEM_PROMPT
+    if open_items:
+        instructions += (
+            "Read current source passages, then use report_open_items with one exact, self-contained excerpt "
+            "per relevant item. Never combine open and resolved items in an excerpt. Classify its current "
+            "status from the evidence, not a keyword. If the evidence does not settle an item's status, "
+            "mark it uncertain; the owner will decide for this digest. Do not use ask_user for that decision. "
+            "Use an empty items list if the passages contain no relevant items."
+        )
+    else:
+        instructions += SUMMARY_INSTRUCTIONS
     if evidence.comparison is not None:
         instructions += (
             " Return only material the standing instruction asks to receive. Do not name or describe "
             "excluded items, even to explain an omission, unless the user asks for that explanation. "
-            "Quote source values or document text, not generated field labels. "
-            "Before using quiet, read relevant passages from each snapshot."
+            "Quote source values or document text, not generated field labels."
         )
+        if not open_items:
+            instructions += " Before using quiet, read relevant passages from each snapshot."
         if "before" in evidence.comparison:
             instructions += (
                 " This task follows a change observation. Search and read the before and after passages, "
@@ -89,10 +108,14 @@ def _admit(lease: Lease, model: str) -> Admission | None:
         if task.model_calls >= MAX_MODEL_CALLS:
             task.release(State.FAILED, "budget_exhausted")
             return None
+        open_items = scope.watch is not None and scope.watch.report_mode == ReportMode.OPEN_ITEMS
+        tools = OPEN_ITEM_TOOLS if open_items else TOOLS
+        if proposal_mode(scope.watch, scope.run) != BriefMode.NONE:
+            tools = BRIEF_TOOLS
         payload = encode({
             "model": model,
-            "messages": _messages(task, evidence),
-            "tools": TOOLS if proposal_mode(scope.watch, scope.run) == BriefMode.NONE else BRIEF_TOOLS,
+            "messages": _messages(task, evidence, open_items),
+            "tools": tools,
             "tool_choice": "required",
             "parallel_tool_calls": False,
             "n": 1,
@@ -121,8 +144,50 @@ def _reject(task: AgentTask, step: int, tool: str, reason: str = "invalid_tool_a
     _record(task, step, tool, "rejected")
 
 
+def _verified_citations(task: AgentTask, evidence: Evidence, citations: tuple[Citation, ...]) -> list[dict] | None:
+    read = {turn["ref"] for turn in task.turns if turn["tool"] == "read_passage"}
+    issued = _issued(task, evidence)
+    if read.isdisjoint(issued) or any(item.ref not in read or item.ref not in issued for item in citations):
+        return None
+    located = {item.ref: issued[item.ref] for item in citations}
+    if evidence.comparison is not None and "before" in evidence.comparison and {
+        locator.get("version") for locator in located.values()
+    } != {"before", "after"}:
+        return None
+    segments = evidence.citable_segments(located)
+    verified = []
+    for item in citations:
+        if not any(item.quote in text for text in segments.get(item.ref, ())):
+            return None
+        locator = located[item.ref]
+        verified.append({
+            "ref": item.ref, "quote": item.quote, "document_id": locator["document_id"], **evidence.describe(locator),
+        })
+    return verified
+
+
 def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> None:
     task = scope.task
+    open_items = scope.watch is not None and scope.watch.report_mode == ReportMode.OPEN_ITEMS
+    if isinstance(action, ReportOpenItems):
+        tool = "report_open_items"
+        citations = _verified_citations(task, evidence, action.items) if open_items else None
+        if citations is None or any(
+            left.quote in right.quote or right.quote in left.quote
+            for left, right in combinations(action.items, 2)
+        ):
+            _reject(task, step, tool)
+            return
+        possible_quotes = [item.quote for item in action.items if item.status != ItemStatus.RESOLVED]
+        if len("\n".join(possible_quotes)) > MAX_RESULT:
+            _reject(task, step, tool)
+            return
+        publish_or_review(task, [
+            {"status": item.status, "citation": citation}
+            for item, citation in zip(action.items, citations, strict=True)
+        ])
+        _record(task, step, tool, "classified")
+        return
     if isinstance(action, Finish):
         tool = "finish"
         if isinstance(action, ProposePrivateBrief):
@@ -130,29 +195,10 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
             if proposal_mode(scope.watch, scope.run) == BriefMode.NONE:
                 _reject(task, step, tool)
                 return
-        read = {turn["ref"] for turn in task.turns if turn["tool"] == "read_passage"}
-        issued = _issued(task, evidence)
-        if any(citation.ref not in read or citation.ref not in issued for citation in action.citations):
+        citations = _verified_citations(task, evidence, action.citations) if not open_items else None
+        if citations is None:
             _reject(task, step, tool)
             return
-        located = {item.ref: issued[item.ref] for item in action.citations}
-        if evidence.comparison is not None and "before" in evidence.comparison and {
-            locator.get("version") for locator in located.values()
-        } != {"before", "after"}:
-            _reject(task, step, tool)
-            return
-        segments = evidence.citable_segments(located)
-        if any(not any(citation.quote in text for text in segments.get(citation.ref, ()))
-               for citation in action.citations):
-            _reject(task, step, tool)
-            return
-        citations = []
-        for citation in action.citations:
-            locator = located[citation.ref]
-            citations.append({
-                "ref": citation.ref, "quote": citation.quote, "document_id": locator["document_id"],
-                **evidence.describe(locator),
-            })
         task.result = {"text": action.text, "citations": citations}
         task.release(State.COMPLETED, "finished")
         _record(task, step, tool, "completed")
@@ -164,6 +210,9 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
                 apply_replacement(scope.run, proposal, "standing")
         return
     if isinstance(action, Quiet):
+        if open_items:
+            _reject(task, step, "quiet")
+            return
         if evidence.comparison is not None:
             issued = _issued(task, evidence)
             seen = {issued[turn["ref"]]["version"] for turn in task.turns if turn["tool"] == "read_passage"}

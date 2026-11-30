@@ -76,6 +76,12 @@ Recommended components:
 
 ## 5. Rollback
 
+Before downgrading past `0017`, stop all workers. Revoke every active open-item
+digest through the current API, then follow the applicable rollback below.
+The migration refuses to downgrade while an open-item digest is active. An
+older worker would otherwise publish an ordinary report without owner review.
+Revocation withholds prior digest results as well as pending questions.
+
 To roll back the shared-agent watch release:
 
 1. Stop the new API and all workers.
@@ -190,6 +196,20 @@ retry after one minute. Both failures share that retry. A model retry uses the
 same task, rechecks source access and freshness, and stays within the task's
 model call budget.
 The upgrade preserves a weekly retry already scheduled by the old worker.
+
+For an unresolved-only weekly digest, choose **Open items only** or set
+`report_mode` to `open_items` in the watch definition. The default `summary`
+keeps the ordinary report format. Open-item digests do not update a brief.
+
+Orin classifies cited items from the selected sources. If an item's status is
+uncertain, open the watch's run and mark the item open or resolved. Orin does
+not publish the digest until every uncertain item in that draft has been
+reviewed. The finished digest contains only exact excerpts for open items.
+Your answer applies only to that draft, not to future checks.
+
+API clients can use the task's pending `question.kind` to distinguish item
+review from ordinary clarification. For `item_status`, send `open` or
+`resolved` in `answer`, with that question's `question_id`.
 
 Read private results at `GET /api/v1/watches/<id>/runs`. A run with a `task_id`
 links to the normal agent task. Read its trace or answer its pending question

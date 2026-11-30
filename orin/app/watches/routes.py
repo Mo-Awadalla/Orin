@@ -10,7 +10,7 @@ from ..agent.tasks import TaskScope, lock_watch_tasks, reconcile_watch_access, s
 from ..auth import authenticate_request, current_user
 from ..extensions import db
 from .briefs import action_view
-from .models import BriefAction, BriefMode, Outcome, Watch, WatchRun
+from .models import BriefAction, BriefMode, Outcome, ReportMode, Watch, WatchRun
 from .schedule import next_due, parse_trigger
 from .sources import MAX_SOURCE_DOCUMENTS, lock_authorized_sources, sources_are_authorized
 
@@ -34,8 +34,10 @@ def no_watch_cache(response):
 
 def _parse_definition(data):
     fields = {"instruction", "source_document_ids", "trigger", "confirmed"}
-    if not isinstance(data, dict) or data.keys() - {"brief_mode"} != fields:
-        raise ValueError("Send instruction, source_document_ids, trigger, confirmed and optionally brief_mode.")
+    if not isinstance(data, dict) or data.keys() - {"brief_mode", "report_mode"} != fields:
+        raise ValueError(
+            "Send instruction, source_document_ids, trigger, confirmed and optionally brief_mode and report_mode."
+        )
     if data["confirmed"] is not True:
         raise ValueError("The user must explicitly confirm the watch.")
     instruction = data["instruction"]
@@ -58,7 +60,12 @@ def _parse_definition(data):
         raise ValueError("brief_mode must be none, propose or standing.")
     if mode == BriefMode.STANDING and trigger["kind"] != "on_change":
         raise ValueError("Standing brief updates require an on-change watch.")
-    return instruction.strip(), sorted(ids), trigger, mode
+    report_mode = data.get("report_mode", ReportMode.SUMMARY)
+    if report_mode not in (ReportMode.SUMMARY, ReportMode.OPEN_ITEMS):
+        raise ValueError("report_mode must be summary or open_items.")
+    if report_mode == ReportMode.OPEN_ITEMS and (trigger["kind"] != "weekly" or mode != BriefMode.NONE):
+        raise ValueError("Open-item reports require a weekly watch with brief_mode none.")
+    return instruction.strip(), sorted(ids), trigger, mode, report_mode
 
 
 def _owned_watches():
@@ -73,7 +80,7 @@ def _not_found():
 @watches_bp.post("")
 def create_watch():
     try:
-        instruction, ids, trigger, mode = _parse_definition(request.get_json(silent=True))
+        instruction, ids, trigger, mode, report_mode = _parse_definition(request.get_json(silent=True))
         key = request.headers.get("Idempotency-Key")
         if key is not None and str(UUID(key)) != key:
             raise ValueError("Idempotency-Key must be a canonical UUID.")
@@ -85,9 +92,10 @@ def create_watch():
     if key is not None:
         existing = db.session.scalar(_owned_watches().where(Watch.confirmation_key == key))
         if existing is not None:
-            if (existing.instruction, existing.source_document_ids, existing.trigger, existing.brief_mode) != (
-                instruction, ids, trigger, mode,
-            ):
+            if (
+                existing.instruction, existing.source_document_ids, existing.trigger,
+                existing.brief_mode, existing.report_mode,
+            ) != (instruction, ids, trigger, mode, report_mode):
                 return jsonify({"error": "This confirmation is bound to a different watch definition."}), 409
             return jsonify({"id": existing.id}), 200
     if not sources_are_authorized(user.tenant_id, ids):
@@ -95,7 +103,7 @@ def create_watch():
     now = datetime.now(timezone.utc)
     watch = Watch(
         owner_id=user.id, tenant_id=user.tenant_id, instruction=instruction, source_document_ids=ids,
-        confirmation_key=key, brief_mode=mode,
+        confirmation_key=key, brief_mode=mode, report_mode=report_mode,
         trigger=trigger, created_at=now, next_due_at=next_due(trigger, now, first=True),
     )
     db.session.add(watch)
@@ -117,6 +125,7 @@ def list_watches():
         "source_document_ids": watch.source_document_ids,
         "trigger": watch.trigger,
         "brief_mode": watch.brief_mode,
+        "report_mode": watch.report_mode,
         "created_at": watch.created_at.isoformat(),
         "next_due_at": watch.next_due_at.isoformat(),
         "revoked_at": watch.revoked_at.isoformat() if watch.revoked_at else None,

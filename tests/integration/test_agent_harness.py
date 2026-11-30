@@ -30,6 +30,12 @@ ANSWER = "Use the revised deadline."
 WATCH_CHANGE = "Tell me when the filing decision changes."
 WATCH_BRIEF = "Prepare the filing decision brief."
 WATCH_DIGEST = "Give me a Friday digest of unresolved items."
+REVIEWED_DIGEST = "Prepare a reviewed list of unresolved filing items."
+OPEN_ITEM = "The filing cover sheet still needs a signature."
+RESOLVED_ITEM = "The room booking was confirmed and is resolved."
+UNCERTAIN_ITEM = "The hearing index may already have been filed."
+OTHER_UNCERTAIN_ITEM = "The delivery notice might have been sent."
+MIXED_DIGEST = "Prepare an open-items report without quoting resolved items."
 PREVIOUS_DECISION = "The filing decision is to wait for review."
 CURRENT_DECISION = "The filing decision is to proceed on Friday."
 NEXT_DECISION = "The filing decision is to wait for Monday."
@@ -123,6 +129,21 @@ def provider(monkeypatch):
                 else:
                     ref = next(row["ref"] for row in results[0]["results"] if row["ref"] not in passages)
                     tool, args = "read_passage", {"ref": ref}
+            elif goal == MIXED_DIGEST and any("text" in row for row in results):
+                passage = next(row for row in results if "text" in row)
+                tool, args = "report_open_items", {"items": [
+                    {"ref": passage["ref"], "quote": f"{OPEN_ITEM}\n{RESOLVED_ITEM}", "status": "open"},
+                    {"ref": passage["ref"], "quote": RESOLVED_ITEM, "status": "resolved"},
+                ]}
+            elif goal == REVIEWED_DIGEST and any("text" in row for row in results):
+                passage = next(row for row in results if "text" in row)
+                tool = "report_open_items"
+                args = {"items": [
+                    {"ref": passage["ref"], "quote": quote, "status": status} for quote, status in (
+                        (OPEN_ITEM, "open"), (RESOLVED_ITEM, "resolved"), (UNCERTAIN_ITEM, "uncertain"),
+                        (OTHER_UNCERTAIN_ITEM, "uncertain"),
+                    )
+                ]}
             elif not results:
                 tool, args = "search_documents", {"query": "deadline"}
             elif "results" in results[-1]:
@@ -422,13 +443,15 @@ def standing_watch(agent_app):
         response = client.patch(document, headers=owner, json=fields)
         assert response.status_code == 200, response.json
 
-    def create(goal=WATCH_CHANGE, trigger=None, *, brief_mode=None, source_document_ids=None):
+    def create(goal=WATCH_CHANGE, trigger=None, *, brief_mode=None, report_mode=None, source_document_ids=None):
         definition = {
             "instruction": goal, "source_document_ids": source_document_ids or [doc], "confirmed": True,
             "trigger": trigger or {"kind": "on_change"},
         }
         if brief_mode is not None:
             definition["brief_mode"] = brief_mode
+        if report_mode is not None:
+            definition["report_mode"] = report_mode
         response = client.post(watches, headers=owner, json=definition)
         assert response.status_code == 201, response.json
         watch_id = response.json["id"]
@@ -450,6 +473,54 @@ def standing_watch(agent_app):
         return observe
 
     return client, owner, doc, edit_document, create
+
+
+@pytest.mark.parametrize("decision", ["open", "resolved", "stale"])
+def test_open_item_digest_waits_for_exact_owner_decision(agent_app, standing_watch, provider, decision):
+    client, owner, peer, doc, _ = agent_app
+    _, _, _, edit, create = standing_watch
+    requests, _, _ = provider
+    edit(review_notes="\n".join((OPEN_ITEM, RESOLVED_ITEM, UNCERTAIN_ITEM, OTHER_UNCERTAIN_ITEM)))
+    observe = create(REVIEWED_DIGEST, {
+        "kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC",
+    }, report_mode="open_items")
+    with worker("watches"), worker():
+        record, history = observe()
+        task = wait_for(client, owner, history[0]["task_id"], "waiting")
+        question = task["question"]
+        assert question["kind"] == "item_status" and UNCERTAIN_ITEM in question["text"]
+        assert question["citation"]["document_id"] == doc and question["citation"]["quote"] == UNCERTAIN_ITEM
+        assert task["result"] is None
+        url = f"{TASKS}/{task['id']}/answer"
+        payload = {"question_id": question["id"], "answer": "resolved" if decision == "stale" else decision}
+        assert client.post(url, headers=peer, json=payload).status_code == 404
+        assert client.post(url, headers=owner, json={**payload, "answer": "perhaps"}).status_code == 400
+        if decision == "stale":
+            edit(review_notes="\n".join((OPEN_ITEM, RESOLVED_ITEM, "The index was never filed.")))
+            assert client.post(url, headers=owner, json=payload).status_code == 409
+            stale = client.get(f"{TASKS}/{task['id']}", headers=owner).json
+            assert stale["superseded"] and stale["result"] is None
+            return
+        calls = len(requests)
+        assert client.post(url, headers=owner, json=payload).status_code == 202
+        assert client.post(url, headers=owner, json=payload).status_code == 409
+        next_review = wait_for(client, owner, task["id"], "waiting")
+        assert next_review["result"] is None
+        next_question = next_review["question"]
+        assert next_question["id"] != question["id"]
+        assert next_question["kind"] == "item_status" and OTHER_UNCERTAIN_ITEM in next_question["text"]
+        assert client.post(url, headers=owner, json={
+            "question_id": next_question["id"], "answer": "resolved",
+        }).status_code == 202
+        result = wait_for(client, owner, task["id"], "completed")["result"]
+        assert len(requests) == calls
+    expected = {OPEN_ITEM, UNCERTAIN_ITEM} if decision == "open" else {OPEN_ITEM}
+    assert {citation["quote"] for citation in result["citations"]} == expected
+    assert OPEN_ITEM in result["text"] and RESOLVED_ITEM not in result["text"]
+    assert OTHER_UNCERTAIN_ITEM not in result["text"]
+    assert (UNCERTAIN_ITEM in result["text"]) == (decision == "open")
+    runs = client.get(f"/api/v1/watches/{record['id']}/runs", headers=owner).json["runs"]
+    assert runs[0]["outcome"] == "report" and runs[0]["report"] == result["text"]
 
 
 @pytest.mark.parametrize("interruption", ["later_metadata_edit", "temporary_unreadability"])
@@ -672,6 +743,20 @@ def wait_for_weekly_retry(client, owner, task_id, requests, *, after_requests=0)
             return
         time.sleep(0.07)
     pytest.fail("The failed weekly request did not return to the queue")
+
+
+def test_open_item_digest_withholds_a_resolved_excerpt_nested_in_an_open_excerpt(standing_watch, provider):
+    client, owner, _, edit, create = standing_watch
+    requests, _, _ = provider
+    edit(review_notes=f"{OPEN_ITEM}\n{RESOLVED_ITEM}")
+    observe = create(MIXED_DIGEST, {
+        "kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC",
+    }, report_mode="open_items")
+    with worker("watches"), worker():
+        _, (run,) = observe()
+        task_id = run["task_id"]
+        wait_for_weekly_retry(client, owner, task_id, requests, after_requests=2)
+        assert client.get(f"{TASKS}/{task_id}", headers=owner).json["result"] is None
 
 
 def make_weekly_retry_due(client, task_id, started):

@@ -5,10 +5,11 @@ from flask import Blueprint, jsonify, request
 from ..auth import authenticate_request, current_user
 from ..extensions import db
 from ..watches.briefs import apply_replacement, proposal_mode
-from ..watches.models import BriefAction, BriefMode
+from ..watches.models import BriefAction, BriefMode, ReportMode
 from .evidence import lock_owner, lock_sources, versions
+from .item_reports import answer_item_status
 from .models import AgentTask, State
-from .protocol import MAX_ANSWER, MAX_API_BYTES, MAX_GOAL, MAX_SOURCES, valid_text
+from .protocol import MAX_ANSWER, MAX_API_BYTES, MAX_GOAL, MAX_SOURCES, ItemStatus, valid_text
 from .tasks import TaskScope, block_task, enqueue_task, lock_task, task_view, verified_evidence
 
 agent_bp = Blueprint("agent", __name__)
@@ -111,8 +112,15 @@ def answer_task(task_id: str):
     if evidence is None or pending is None or pending["id"] != payload["question_id"]:
         db.session.commit()
         return _error("The question is no longer pending", 409)
-    task.turns = [*task.turns[:-1], {**task.turns[-1], "answer": payload["answer"]}]
-    task.release(State.QUEUED)
+    if pending.get("kind") == "item_status":
+        if scope.watch is None or scope.watch.report_mode != ReportMode.OPEN_ITEMS:
+            return _error("The watch no longer accepts item status decisions", 409)
+        if payload["answer"] not in (ItemStatus.OPEN, ItemStatus.RESOLVED):
+            return _error("Choose open or resolved for this digest", 400)
+        answer_item_status(task, ItemStatus(payload["answer"]))
+    else:
+        task.turns = [*task.turns[:-1], {**task.turns[-1], "answer": payload["answer"]}]
+        task.release(State.QUEUED)
     response = task.view()
     db.session.commit()
     return jsonify(response), 202

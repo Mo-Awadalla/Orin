@@ -9,6 +9,11 @@ class BriefMode(StrEnum):
     STANDING = "standing"
 
 
+class ReportMode(StrEnum):
+    SUMMARY = "summary"
+    OPEN_ITEMS = "open_items"
+
+
 class Outcome(StrEnum):
     BASELINE = "baseline"
     UNCHANGED = "unchanged"
@@ -26,6 +31,10 @@ class Watch(db.Model):
         db.Index("ix_watches_owner_tenant", "owner_id", "tenant_id"),
         db.Index("uq_watches_confirmation", "owner_id", "tenant_id", "confirmation_key", unique=True),
         db.CheckConstraint("brief_mode IN ('none', 'propose', 'standing')", name="ck_watches_brief_mode"),
+        db.CheckConstraint(
+            "report_mode = 'summary' OR (report_mode = 'open_items' AND brief_mode = 'none' "
+            "AND COALESCE(trigger ->> 'kind', '') = 'weekly')", name="ck_watches_report_mode",
+        ),
         db.Index("ix_watches_due", "next_due_at", "id", postgresql_where=db.text("revoked_at IS NULL")),
     )
 
@@ -34,6 +43,7 @@ class Watch(db.Model):
     tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False)
     confirmation_key = db.Column(db.String(36))
     brief_mode = db.Column(db.String(8), nullable=False, server_default="none")
+    report_mode = db.Column(db.String(10), nullable=False, server_default="summary")
     instruction = db.Column(db.String(2000), nullable=False)
     source_document_ids = db.Column(db.JSON, nullable=False)
     trigger = db.Column(db.JSON, nullable=False)
