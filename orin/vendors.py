@@ -25,6 +25,7 @@ from .identity import (
     _legal_name_parts,
 )
 from .page_layout import PageWord
+from .source_sections import operative_text
 
 
 class Side(Enum):
@@ -353,7 +354,9 @@ class _Layout:
     def _lines(self) -> Iterator[list[list[PageWord]]]:
         yield from self._pages
         for words in self._unread:
-            self._pages.append(_layout_lines(words))
+            lines = _layout_lines(words)
+            text = operative_text("\n".join(_cell_text(row) for row in lines))
+            self._pages.append([row for row, label in zip(lines, text.split("\n")) if label.strip()])
             yield self._pages[-1]
 
     def beneath(self, labels: list[_Label]) -> Optional[list[Optional[str]]]:
@@ -485,7 +488,7 @@ def attribute_vendor(text: str, pages: Iterable[Sequence[PageWord]] = ()) -> Ven
     `pages` lazily yields located words for the pages that were read; it is
     consumed only where a role label needs its column or block geometry.
     """
-    text = text or ""
+    text = operative_text(text or "")
     located = sorted(_line_claims(text, pages) + _definition_claims(text), key=lambda item: item[0])
     # Parties are declared before schedules; a contents list ahead of the declarations is not a schedule.
     first = located[0][0] if located else len(text)

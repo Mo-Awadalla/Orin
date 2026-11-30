@@ -6,6 +6,7 @@ from statistics import median
 from PIL import Image, ImageDraw, ImageOps
 
 from .page_layout import PageWord
+from .source_sections import illustrative_ranges, operative_text
 
 _MARKER = re.compile(
     r"^(?:(?:by|(?:authorized |electronic )?signature|signed by)\s*:?\s*)?/+\s*s\s*/+\s*(.*)$", re.I,
@@ -51,7 +52,7 @@ def _signer_name(value):
 
 
 def electronic_signatures(text):
-    """A named signature event, not an agreement to sign or a preprinted name field."""
+    text = operative_text(text or "")
     found = []
     lines = [' '.join(line.split()) for line in text.splitlines() if line.strip()]
     for i, line in enumerate(lines):
@@ -104,6 +105,7 @@ _DISCOVERY = re.compile(r"^(?:in witness whereof\b|(?:authorized |authorised )?s
 
 
 def has_execution_fields(text):
+    text = operative_text(text or "")
     return bool(_DISCOVERY.search(text)) or any(
         _SECTION.fullmatch(line.strip()) and not (_NON_EXECUTION.search(line) or _NON_OPERATIVE.search(line))
         for line in text.splitlines()
@@ -229,6 +231,16 @@ class _SigningSlot:
                 and abs(Y-self.baseline) <= 2.2 * unit)
 
 
+def _consecutive(indices):
+    groups = []
+    for index in sorted(indices):
+        if not groups or index > groups[-1][-1] + 1:
+            groups.append([index])
+        else:
+            groups[-1].append(index)
+    return groups
+
+
 class ExecutionPage:
     """Signing slots belong to the page, not to the detector that proposes ink."""
 
@@ -245,6 +257,21 @@ class ExecutionPage:
         height = median(word.bottom - word.top for word in words)
         self.unit = height*h
         self.rows = [_Row.from_words(row, w, h) for row in _lines(words, height, h/w)]
+        row_text = '\n'.join(row.text for row in self.rows)
+        offsets = []
+        offset = 0
+        for row in self.rows:
+            offsets.append((offset, offset + len(row.text)))
+            offset += len(row.text) + 1
+        ranges = illustrative_ranges(row_text)
+        self.illustrative_rows = {
+            i for i, (start, end) in enumerate(offsets)
+            if any(start < stop and end > begin for begin, stop in ranges)
+        }
+        self.illustrative_bands = tuple(
+            (self.rows[min(indices)].top, self.rows[max(indices)].bottom)
+            for indices in _consecutive(self.illustrative_rows)
+        )
         self.slots = list(self._signing_slots())
 
     def _rule(self, left, start, stop):
@@ -286,8 +313,9 @@ class ExecutionPage:
     def _signing_slots(self):
         width, _ = self.image.size
         u = self.unit
-        for row in self.rows:
-            if _NON_EXECUTION.search(row.text) or _NON_OPERATIVE.search(row.text):
+        for row_index, row in enumerate(self.rows):
+            if (row_index in self.illustrative_rows
+                    or _NON_EXECUTION.search(row.text) or _NON_OPERATIVE.search(row.text)):
                 continue
             edge = row.right if _FIELD.fullmatch(row.text) else None
             if edge is None:
@@ -342,6 +370,8 @@ class ExecutionPage:
             return 'unresolved', 'invalid_box'
         if not self.words:
             return 'unresolved', 'no_word_layout'
+        if any(top <= (box[1] + box[3]) / 2 <= bottom for top, bottom in self.illustrative_bands):
+            return 'rejected', 'illustrative_source'
         x, y, X, Y = box[0]/w, box[1]/h, box[2]/w, box[3]/h
         explained, entries = [], []
         for row in self.rows:

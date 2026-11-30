@@ -199,3 +199,42 @@ def test_standalone_captions_bind_the_space_on_the_correct_side(layout, signed):
     classifier.signature_detector.detect.return_value = [{'page': 0, 'bbox': box, 'confidence': .93}]
     status, evidence = classifier.analyze_signatures('', page_session=session)
     assert (status, evidence['has_signatures']) == (('final', True) if signed else ('supporting', False))
+
+@pytest.mark.parametrize('text', [
+    'Example signature format:\nFor reference only\n/s/ Jane Smith',
+    'Sample Certificate of Completion\nStatus: Completed\nSigner: Jane Smith\nSigned: 2025-01-02',
+])
+def test_illustrative_signature_evidence_cannot_make_a_document_final(text):
+    status, evidence = DocumentStatusClassifier().analyze_signatures(text)
+    assert status == 'supporting'
+    assert not evidence['has_signatures']
+
+
+def test_operative_signature_after_an_example_remains_evidence():
+    text = ('Example signature format:\nFor reference only\n/s/ Jane Smith\n'
+            '1. Services\nThis agreement is electronically signed by Alice Brown')
+    status, evidence = DocumentStatusClassifier().analyze_signatures(text)
+    assert status == 'final'
+    assert evidence['signatures_found'] == ['This agreement is electronically signed by Alice Brown']
+
+
+def test_visual_ink_in_an_illustrative_signature_block_is_not_final():
+    image = Image.new('L', (500, 320), 255)
+    draw = ImageDraw.Draw(image)
+    draw.line([(125, 145), (140, 121), (134, 149), (176, 124), (168, 147), (228, 133)], fill=0, width=3)
+    words = [
+        PageWord('Example signature format:', .08, .12, .45, .16),
+        PageWord('Signature:', .08, .40, .21, .44),
+    ]
+    session = MagicMock(page_count=1)
+    session.layout_words.return_value = words
+    session.render.return_value = image
+    session.text.return_value = 'Example signature format:\nSignature:'
+    classifier = DocumentStatusClassifier()
+    classifier.signature_detector = MagicMock()
+    classifier.signature_detector.detect.return_value = [
+        {'page': 0, 'bbox': [120, 120, 240, 153], 'confidence': .93}
+    ]
+    status, evidence = classifier.analyze_signatures('', page_session=session)
+    assert status == 'supporting'
+    assert not evidence['has_signatures'] and evidence['detections'] == []
