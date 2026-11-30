@@ -31,6 +31,19 @@ _NON_OPERATIVE_QUALIFIERS = frozenset({
     'anticipated', 'expected', 'target', 'planned', 'tentative', 'estimated', 'draft',
     'amendment', 'amended',
 })
+# A clause ends at a semicolon or at sentence punctuation followed by a new word; "No. 3" continues the clause.
+_CLAUSE_END = re.compile(r';|[.!?]["\')\]]*(?=\s+[^\s\d])')
+
+
+def _clause_before(text, end):
+    """The part of the label's line, up to `end`, that belongs to the label's clause."""
+    line = text[text.rfind('\n', 0, end) + 1:end + 1]
+    dates = [token.span() for token in _DATE_TOKEN.finditer(line)]
+    start = 0
+    for boundary in _CLAUSE_END.finditer(line):
+        if not any(s <= boundary.start() < e for s, e in dates):
+            start = boundary.end()
+    return line[start:-1]
 
 
 class DateExtractor:
@@ -151,8 +164,7 @@ class DateExtractor:
         """Use agreeing operative labels; only infer a date if there is no labeled value."""
         effective = None
         for label in _EFFECTIVE_LABEL.finditer(text):
-            line_start = text.rfind('\n', 0, label.start()) + 1
-            qualifiers = re.findall(r'[a-z]+', text[line_start:label.start()].lower())[-3:]
+            qualifiers = re.findall(r'[a-z]+', _clause_before(text, label.start()).lower())[-3:]
             if _NON_OPERATIVE_QUALIFIERS.intersection(qualifiers):
                 continue
             token = _DATE_TOKEN.match(text, label.end())

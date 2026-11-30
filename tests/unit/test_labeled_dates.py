@@ -50,6 +50,21 @@ def test_only_a_proposed_effective_date_is_not_reported_as_effective():
     assert effective('Proposed effective date: 1 July 2024\nPending countersignature.') is None
 
 
+def test_qualifier_in_an_earlier_sentence_does_not_hide_the_operative_label():
+    text = 'The previous agreement expired. Effective date: 6 June 2022. Commencing on 1 July 2023.'
+    assert effective(text) == '2022-06-06'
+
+
+def test_qualifier_in_an_earlier_sentence_does_not_hide_a_conflicting_label():
+    text = 'Extension requested. Effective date: 18 July 2023\nEffective date: 22 September 2023\n'
+    assert effective(text) is None
+
+
+def test_abbreviations_inside_a_date_do_not_end_the_qualifier_clause():
+    text = 'Superseded Mon. Jan. 6, 2020 effective date: 6 January 2020\nEffective date: 1 March 2021\n'
+    assert effective(text) == '2021-03-01'
+
+
 def test_range_keeps_start_and_other_metadata_is_not_overwritten():
     meta = DateExtractor().extract_dates_with_metadata(
         'Effective date: 2 February 2024 through 1 February 2025\n'
