@@ -31,8 +31,8 @@ _NON_OPERATIVE_QUALIFIERS = frozenset({
     'anticipated', 'expected', 'target', 'planned', 'tentative', 'estimated', 'draft',
     'amendment', 'amended',
 })
-# A clause ends at a semicolon or at sentence punctuation followed by a new word; "No. 3" continues the clause.
-_CLAUSE_END = re.compile(r';|[.!?]["\')\]]*(?=\s+[^\s\d])')
+_CLAUSE_END = re.compile(r';|[.!?]["\')\]]*(?=\s+\S)')
+_NUMBER_LABEL = re.compile(r'\bno$', re.IGNORECASE)
 
 
 def _clause_before(text, end):
@@ -41,6 +41,8 @@ def _clause_before(text, end):
     dates = [token.span() for token in _DATE_TOKEN.finditer(line)]
     start = 0
     for boundary in _CLAUSE_END.finditer(line):
+        if boundary[0] == "." and _NUMBER_LABEL.search(line, 0, boundary.start()):
+            continue
         if not any(s <= boundary.start() < e for s, e in dates):
             start = boundary.end()
     return line[start:-1]

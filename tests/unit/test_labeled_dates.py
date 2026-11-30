@@ -50,13 +50,15 @@ def test_only_a_proposed_effective_date_is_not_reported_as_effective():
     assert effective('Proposed effective date: 1 July 2024\nPending countersignature.') is None
 
 
-def test_qualifier_in_an_earlier_sentence_does_not_hide_the_operative_label():
-    text = 'The previous agreement expired. Effective date: 6 June 2022. Commencing on 1 July 2023.'
+@pytest.mark.parametrize('opening', ['Effective date:', '2022 contract effective date:'])
+def test_qualifier_in_an_earlier_sentence_does_not_hide_the_operative_label(opening):
+    text = f'The previous agreement expired. {opening} 6 June 2022. Commencing on 1 July 2023.'
     assert effective(text) == '2022-06-06'
 
 
-def test_qualifier_in_an_earlier_sentence_does_not_hide_a_conflicting_label():
-    text = 'Extension requested. Effective date: 18 July 2023\nEffective date: 22 September 2023\n'
+@pytest.mark.parametrize('opening', ['Effective date:', '2023 contract effective date:'])
+def test_qualifier_in_an_earlier_sentence_does_not_hide_a_conflicting_label(opening):
+    text = f'Extension requested. {opening} 18 July 2023\nEffective date: 22 September 2023\n'
     assert effective(text) is None
 
 
