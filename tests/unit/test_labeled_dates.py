@@ -46,6 +46,12 @@ def test_qualified_labels_before_operative_label_are_skipped():
     assert effective(text) == '2022-06-06'
 
 
+@pytest.mark.parametrize('reference', ['No. 3', 'ref. 3', 'sec. 3'])
+def test_numbered_reference_does_not_end_the_qualifier_clause(reference):
+    text = f'Amendment {reference} effective date: 19 May 2021\nEffective date: 6 June 2022'
+    assert effective(text) == '2022-06-06'
+
+
 def test_only_a_proposed_effective_date_is_not_reported_as_effective():
     assert effective('Proposed effective date: 1 July 2024\nPending countersignature.') is None
 

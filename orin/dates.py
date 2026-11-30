@@ -32,18 +32,16 @@ _NON_OPERATIVE_QUALIFIERS = frozenset({
     'amendment', 'amended',
 })
 _CLAUSE_END = re.compile(r';|[.!?]["\')\]]*(?=\s+\S)')
-_NUMBER_LABEL = re.compile(r'\bno$', re.IGNORECASE)
+_REFERENCE_NUMBER = re.compile(r"\b(?:no|ref|sec|art|para|cl|vol|pp?)\.\s+\d", re.IGNORECASE)
 
 
 def _clause_before(text, end):
     """The part of the label's line, up to `end`, that belongs to the label's clause."""
     line = text[text.rfind('\n', 0, end) + 1:end + 1]
-    dates = [token.span() for token in _DATE_TOKEN.finditer(line)]
+    protected = [m.span() for pattern in (_DATE_TOKEN, _REFERENCE_NUMBER) for m in pattern.finditer(line)]
     start = 0
     for boundary in _CLAUSE_END.finditer(line):
-        if boundary[0] == "." and _NUMBER_LABEL.search(line, 0, boundary.start()):
-            continue
-        if not any(s <= boundary.start() < e for s, e in dates):
+        if not any(s <= boundary.start() < e for s, e in protected):
             start = boundary.end()
     return line[start:-1]
 
