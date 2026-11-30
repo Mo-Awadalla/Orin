@@ -729,7 +729,7 @@ def test_question_stays_stale_when_another_watch_observes_an_edit(standing_watch
 
 @pytest.mark.parametrize("result_kind", ["report", "question"])
 def test_owner_deactivation_scrubs_watches_before_access_restores(standing_watch, provider, result_kind):
-    client, owner, _, _, create = standing_watch
+    client, owner, doc, _, create = standing_watch
     created = client.post("/api/v1/users", headers=owner, json={
         "email": "other-admin@example.test", "password": "fictional-admin-password", "role": "admin",
     })
@@ -746,6 +746,7 @@ def test_owner_deactivation_scrubs_watches_before_access_restores(standing_watch
     other_goal = "Report the deadline." if result_kind == "question" else "Ask which deadline applies to the weekly filing."
     observe = create(goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
     observe_other = create(other_goal, {"kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC"})
+    observe_change = create()
     with worker("watches"), worker():
         record, history = observe()
         task = history[0]["task_id"]
@@ -755,6 +756,7 @@ def test_owner_deactivation_scrubs_watches_before_access_restores(standing_watch
         other_previous = wait_for(
             client, owner, other_task, "waiting" if result_kind != "question" else "completed",
         )
+        assert observe_change()[0]["coverage"] == {"kind": "complete"}
     path = f"{TASKS}/{task}"
     other_path = f"{TASKS}/{other_task}"
     history_path = f"/api/v1/watches/{record['id']}/runs"
@@ -779,6 +781,12 @@ def test_owner_deactivation_scrubs_watches_before_access_restores(standing_watch
             row for row in client.get(history_path, headers=owner).json["runs"] if row["task_id"] == task_id
         )
         assert run["report"] is None and run["question"] is None and run["citations"] == []
+
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == doc).values(extracted_text=" "))
+    with worker("watches"):
+        _, checks = observe_change()
+    assert [check["outcome"] for check in checks] == ["incomplete", "baseline"]
 
 @pytest.mark.parametrize("result_kind", ["report", "question"])
 def test_scheduler_scrubs_all_tasks_after_source_access_is_lost_and_restored(

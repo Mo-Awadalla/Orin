@@ -126,7 +126,7 @@ def reconcile_watch_access(
 
 
 def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
-    from ..watches.models import Outcome, Watch, WatchRun
+    from ..watches.models import Watch, WatchRun
     from ..watches.schedule import FAILURE_DELAY, next_due
 
     watches = db.session.scalars(
@@ -139,7 +139,6 @@ def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
         scrub_watch(watch)
         watch.weekly_retry_slot = None
         watch.last_checked_at = now
-        watch.last_outcome = Outcome.INCOMPLETE
         watch.coverage = {"kind": "access_unavailable"}
         watch.next_due_at = now + FAILURE_DELAY if watch.trigger["kind"] == "on_change" else next_due(
             watch.trigger, now,
