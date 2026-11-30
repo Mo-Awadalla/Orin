@@ -76,6 +76,47 @@ The driver supports both the baseline job response and the durable attempt-histo
 
 The manual benchmark workflow measures the current revision at one and two workers and uploads raw JSON artifacts. It is useful for individual runs, but its matrix jobs are not a same-host baseline comparison.
 
+## Score filing quality under scan degradation
+
+Build the [fictional LaTeX packet](../tests/fixtures/intake_stress/packet.tex) and its labeled variants using the [fixture instructions and image credits](../tests/fixtures/intake_stress/PROVENANCE.md). Use one generated corpus for both revisions. Run each revision against an isolated database and storage volume on the same host, with the same worker count, model checkpoints and OCR settings. Warm each worker before timing.
+
+From the checkout, with `E2E_API_KEY` set for the isolated stack, run:
+
+```sh
+python -m scripts.score_intake /path/to/corpus/manifest.json \
+  --base-url http://127.0.0.1:15000 --output score.json
+```
+
+The report separates queue drain from output verification. Queue drain counts jobs that complete. It does not measure classification accuracy. `verified_correct_automatic_filings_per_minute` credits only documents that match the pre-scoring labels for type, vendor, simulated status, folder, filename, dates, review policy, visual evidence and downloaded bytes. Its denominator includes the serial detail and download checks. A referral to manual review earns no automatic-filing credit. `final` and `supporting` are simulated signature-mark routing targets, not legal-execution labels. Every specimen sets `legally_binding` to `false`. The scorer matches one-based labeled pages and normalized boxes one to one at intersection over union of at least 0.30. It rejects boxes omitted from the published detail response. Each nonzero exit keeps its scored report and indicates at least one case missed the automatic-filing contract.
+
+These are matched variants of one fictional contract packet. They show how scan quality affects this workload. They do not predict the duration or accuracy of a fresh 10,000-document customer backlog.
+
+## Test vendor and signature decisions on distinct documents
+
+Use `benchmarks/filing_evidence` to build 80 fictional transactions across six contract families. Each transaction has one capture quality. Fetch 20 unmodified public SEC exhibits from [CUAD, by The Atticus Project](https://www.atticusprojectai.org/cuad/). `public_manifest.json` pins the source URLs and hashes. The vendor and execution annotations belong to this test, not to CUAD. The public exhibits keep their original content. Only fictional specimens use the [historical signature facsimiles](../tests/fixtures/intake_stress/PROVENANCE.md).
+
+With ReportLab, Pillow and pypdfium2 installed, prepare one set for both revisions:
+
+```sh
+F=benchmarks/filing_evidence
+python -m benchmarks.filing_evidence.controlled --output "$RUN/controlled"
+python "$F/public_fetch.py" "$F/public_manifest.json" "$RUN/public"
+cp "$F/public_manifest.json" "$RUN/public/manifest.json"
+python -m benchmarks.filing_evidence.freeze "$RUN/corpus" "$RUN/controlled/manifest.json" "$RUN/public/manifest.json"
+```
+
+Save the printed manifest digest as `PIN`. On each isolated stack, set `E2E_API_KEY`, `URL`, `REVISION` and `ARM`. Use the exact worker revision, local model weights and OCR settings. Send only the opaque filename and PDF bytes:
+
+```sh
+python -m benchmarks.filing_evidence.capture "$RUN/corpus/manifest.json" --base-url "$URL" \
+  --revision "$REVISION" --pin-manifest "$PIN" --output "$RUN/$ARM.json"
+python -m benchmarks.filing_evidence.score "$RUN/corpus/manifest.json" "$RUN/$ARM.json" "$RUN/$ARM-scores.json"
+```
+
+To see which individual signatures were kept, lost or gained, run `python -m benchmarks.filing_evidence.compare "$RUN/before-scores.json" "$RUN/after-scores.json" "$RUN/paired.json"`. The scores distinguish exact supplier names, reviewed abstentions, blank documents in `final`, matches to labeled ink and named electronic evidence. The joint measure covers vendor, signature evidence, review, routing and downloaded bytes. It does not grade dates, document type or legal validity. A single pass measures accuracy on this set, not sustained throughput.
+
+For buyer-first, rotated party labels, ambiguous vendors, and ink outside signing fields, generate the separate [crossover controls](../tests/fixtures/filing_crossover/SOURCES.md) and capture each six-document set with `--expected-count 6`. Do not combine those development controls with the 100-document denominator.
+
 ## Measured comparison
 
 No throughput claim is published until all nine comparison runs have been collected on the same host. Replace `pending` only with values computed from the checked-in raw JSON; never use estimates or results from different machines.
