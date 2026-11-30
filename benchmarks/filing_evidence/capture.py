@@ -65,14 +65,22 @@ def capture(client, manifest, output, revision, count, window, timeout, receipts
         raise ValueError(f'Expected {count} distinct inputs')
     if any(digest(manifest.parent / c['file']) != c['sha256'] for c in cases):
         raise ValueError('Input file changed after corpus freeze')
+    existing_report = None
     if output.exists():
-        raise FileExistsError(output)
+        if receipts is None:
+            raise FileExistsError(output)
+        existing_report = json.loads(output.read_text())
+        if (existing_report.get('manifest_sha256') != frozen_hash or existing_report.get('revision') != revision
+                or existing_report.get('errors', 0) < 1 or not existing_report.get('rows')):
+            raise ValueError('Only an error report for this frozen cohort and revision can be reconciled in place')
     health = client.call('/readyz')
     if health['status'] != 'ok' or health['ready_workers'] < 1:
         raise RuntimeError(f'No healthy workers: {health}')
     journal = output.with_suffix('.jsonl')
     previous = ([json.loads(line) for line in journal.read_text().splitlines()]
                 if journal.exists() and receipts is not None else [])
+    if existing_report is not None and any(row not in previous for row in existing_report['rows']):
+        raise ValueError('Existing error report is not preserved in the capture journal')
     by_name = {case['file']: case for case in cases}
     if receipts is not None and receipts.keys() != by_name.keys():
         raise ValueError('Reconcile every input; use null only for a confirmed absence on the server')
@@ -102,8 +110,10 @@ def capture(client, manifest, output, revision, count, window, timeout, receipts
     def record_receipt(name, reply):
         dst = receipt_dir / (name + '.json')
         value = {k: reply[k] for k in ('id', 'job_id')}
-        if dst.exists() and json.loads(dst.read_text()) != value:
-            raise ValueError(f'Conflicting server acceptance for {name}')
+        if dst.exists():
+            if json.loads(dst.read_text()) != value:
+                raise ValueError(f'Conflicting server acceptance for {name}')
+            return
         tmp = dst.with_suffix('.tmp')
         tmp.write_text(json.dumps(value))
         tmp.replace(dst)
@@ -133,7 +143,9 @@ def capture(client, manifest, output, revision, count, window, timeout, receipts
               'resumed': receipts is not None,
               'ready': health, 'http_window': window, 'verified_seconds': time.monotonic() - start,
               'errors': errors, 'rows': sorted(rows, key=lambda row: row['file'])}
-    output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    temporary = output.with_suffix(output.suffix + '.tmp')
+    temporary.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    temporary.replace(output)
     return result
 
 

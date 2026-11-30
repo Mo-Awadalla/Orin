@@ -66,6 +66,46 @@ def test_reconcile_uncertain_delivery_and_preserve_source_bytes(tmp_path):
     assert len(journal.read_text().splitlines()) == 2
 
 
+
+def test_reconcile_error_capture_at_same_output_without_replacing_receipt(tmp_path):
+    manifest, name, _ = frozen(tmp_path)
+    target = tmp_path / 'observed.json'
+    case = json.loads(manifest.read_text())['cases'][0]
+    receipt = {'id': 7, 'job_id': 9}
+    report_row = {**case, 'document_id': 7, 'job_id': 9, 'error': 'TimeoutError: job did not terminate'}
+    target.write_text(json.dumps({'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                                  'revision': 'example', 'errors': 1, 'rows': [report_row]}))
+    journal = target.with_suffix('.jsonl')
+    journal.write_text(json.dumps(report_row) + '\n')
+    receipt_dir = target.with_suffix('.jsonl').with_name('observed-receipts')
+    receipt_dir.mkdir()
+    receipt_path = receipt_dir / (name + '.json')
+    receipt_path.write_text(json.dumps(receipt))
+
+    client = AcceptedDocument(name)
+    result = capture(client, manifest, target, 'example', 1, 1, 20, {name: receipt})
+
+    assert result['errors'] == 0
+    assert client.calls.count('/api/v1/jobs/9') == 1
+    assert json.loads(receipt_path.read_text()) == receipt
+    assert len(journal.read_text().splitlines()) == 2
+    assert json.loads(target.read_text())['errors'] == 0
+
+
+
+def test_reconcile_refuses_to_overwrite_confirmed_capture(tmp_path):
+    manifest, name, _ = frozen(tmp_path)
+    target = tmp_path / 'observed.json'
+    case = json.loads(manifest.read_text())['cases'][0]
+    confirmed = {'manifest_sha256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                 'errors': 0, 'rows': [{**case, 'document_id': 7, 'job_id': 9}]}
+    target.write_text(json.dumps(confirmed))
+    original = target.read_bytes()
+
+    with pytest.raises(ValueError, match='Only an error report'):
+        capture(AcceptedDocument(name), manifest, target, 'example', 1, 1, 20, {name: {'id': 7, 'job_id': 9}})
+
+    assert target.read_bytes() == original
 def test_confirmed_absent_upload_can_resume_but_durable_acceptance_cannot(tmp_path):
     manifest, name, _ = frozen(tmp_path)
     target = tmp_path / 'observed.json'

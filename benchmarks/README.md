@@ -105,6 +105,10 @@ cp "$F/public_manifest.json" "$RUN/public/manifest.json"
 python -m benchmarks.filing_evidence.freeze "$RUN/corpus" "$RUN/controlled/manifest.json" "$RUN/public/manifest.json"
 ```
 
+Scanned and mixed PDFs normalize PDFium's generated creation time and trailer ID before recording each byte hash. The text, raster data and page content remain covered by the ordinary SHA-256 manifest.
+
+If a capture ends with errors, reconcile every input against the server and pass the receipt map with the same `--output` path. This appends reconciled rows to the existing journal and replaces only an error report for the same frozen manifest. A completed report or an error report not preserved in the journal is refused. Existing accepted-receipt files are kept unchanged.
+
 Save the printed manifest digest as `PIN`. On each isolated stack, set `E2E_API_KEY`, `URL`, `REVISION` and `ARM`. Use the exact worker revision, local model weights and OCR settings. Send only the opaque filename and PDF bytes:
 
 ```sh

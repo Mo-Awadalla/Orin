@@ -225,7 +225,25 @@ def build_pdf(row, index, quality, kind, out):
             im_pdf = pdfium.PdfDocument(ib.getvalue())
             dest.import_pages(im_pdf, [0])
         dest.save(out)
+        out.write_bytes(stabilize_pdf_metadata(out.read_bytes()))
     return boxes, evidence, len(src), signature_page
+
+
+def stabilize_pdf_metadata(data):
+    """Normalize PDFium's clock and random trailer ID without weakening content hashes."""
+    data, dates = re.subn(
+        rb"/CreationDate\(D:\d{14}[+-]\d{2}'\d{2}'\)", b"/CreationDate(D:20000101000000+00'00')", data,
+    )
+    if dates > 1:
+        raise ValueError('Unexpected multiple PDF creation dates')
+    pattern = rb'/ID\[<([0-9A-Fa-f]{32})><([0-9A-Fa-f]{32})>\]'
+    match = re.search(pattern, data)
+    if match is None:
+        raise ValueError('PDFium output is missing its trailer ID')
+    zeroed = data[:match.start()] + b'/ID[<' + b'0' * 32 + b'><' + b'0' * 32 + b'>]' + data[match.end():]
+    identifier = hashlib.sha256(zeroed).hexdigest()[:32].upper().encode()
+    replacement = b'/ID[<' + identifier + b'><' + identifier + b'>]'
+    return data[:match.start()] + replacement + data[match.end():]
 
 
 def main():
