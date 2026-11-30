@@ -142,10 +142,14 @@ def handoff_options():
     if _reviewed_result(watch, run_id, tasks, sources) is None:
         db.session.commit()
         return _stale()
-    matters = [
-        {"id": matter.id, "name": matter.name, "recipients": recipients}
-        for matter, recipients in eligible if _matter_covers(matter, sources)
-    ]
+    sent = set(db.session.execute(select(Handoff.matter_id, Handoff.recipient_id).where(
+        Handoff.watch_run_id == run_id,
+    )))
+    matters = []
+    for matter, recipients in eligible:
+        available = [peer for peer in recipients if (matter.id, peer["id"]) not in sent]
+        if available and _matter_covers(matter, sources):
+            matters.append({"id": matter.id, "name": matter.name, "recipients": available})
     db.session.commit()
     return jsonify({"matters": matters})
 

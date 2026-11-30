@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Link } from "react-router";
 import Button from "../components/ui/button/Button";
-import { createHandoff, isHandoffUnavailable, listHandoffOptions, type CitedResult, type HandoffMatter } from "../services/api";
+import { createHandoff, handoffError, listHandoffOptions, type CitedResult, type HandoffMatter } from "../services/api";
 
 const muted = "text-sm text-gray-600 dark:text-gray-400";
 const selectClass = "w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus-visible:outline-2 focus-visible:outline-brand-500 dark:border-gray-700 dark:bg-gray-900 dark:text-white [color-scheme:light] dark:[color-scheme:dark]";
@@ -9,10 +9,10 @@ const linkClass = "text-sm font-medium text-brand-600 underline underline-offset
 
 type ShareTarget = { matter: HandoffMatter; recipient: HandoffMatter["recipients"][number] };
 type ShareState =
-  | { status: "closed" | "loading" | "optionsError" | "unavailable" }
+  | { status: "closed" | "loading" | "optionsError" | "unavailable" | "sign-in" }
   | { status: "choose"; matters: HandoffMatter[]; matterId: number; recipientId: number }
   | { status: "sending" | "retry"; target: ShareTarget }
-  | { status: "recorded"; id: number };
+  | { status: "recorded"; id: number; existed: boolean };
 
 export function HandoffResultContent({ result }: { result: CitedResult }) {
   return <>
@@ -40,7 +40,8 @@ export default function ShareResult({ token, runId, result }: { token: string; r
     listHandoffOptions(token, runId, controller.signal).then(({ matters }) => {
       if (!controller.signal.aborted) setState({ status: "choose", matters, matterId: 0, recipientId: 0 });
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setState({ status: isHandoffUnavailable(error) ? "unavailable" : "optionsError" });
+      const status = handoffError(error);
+      if (!controller.signal.aborted) setState({ status: status === "error" ? "optionsError" : status });
     });
     return () => controller.abort();
   }, [loading, runId, token]);
@@ -48,10 +49,11 @@ export default function ShareResult({ token, runId, result }: { token: string; r
   async function confirm(target: ShareTarget) {
     setState({ status: "sending", target });
     try {
-      const { id } = await createHandoff(token, runId, target.matter.id, target.recipient.id);
-      setState({ status: "recorded", id });
+      const receipt = await createHandoff(token, runId, target.matter.id, target.recipient.id);
+      setState({ status: "recorded", ...receipt });
     } catch (error: unknown) {
-      setState(isHandoffUnavailable(error) ? { status: "unavailable" } : { status: "retry", target });
+      const status = handoffError(error);
+      setState(status === "error" ? { status: "retry", target } : { status });
     }
   }
 
@@ -73,8 +75,9 @@ export default function ShareResult({ token, runId, result }: { token: string; r
         <Button size="sm" variant="outline" onClick={() => setState({ status: "loading" })}>Retry loading options</Button>
       </>}
       {state.status === "unavailable" && <p role="alert" className={muted}>This result or sharing access is no longer available. Refresh the run history before sharing again.</p>}
+      {state.status === "sign-in" && <Link to="/login" className={linkClass}>Sign in again to share this result</Link>}
       {choosing && (choosing.matters.length === 0 ? <p role="status" className={muted}>
-        No eligible recipients. Ask a tenant admin to grant you and your colleague access to a matter covering every source in this watch.
+        No recipients are available for a new handoff. Check Handoffs for previous shares. A tenant admin can grant access to a matter covering every source in this watch.
       </p> : <div className="grid gap-3 sm:grid-cols-2">
         <label className="block min-w-0 space-y-1 text-sm font-medium">
           <span>Matter</span>
@@ -116,7 +119,8 @@ export default function ShareResult({ token, runId, result }: { token: string; r
         </div>
       </>}
       {state.status === "recorded" && <p role="status" className={muted}>
-        Handoff recorded. <Link to={`/handoffs?receipt=${state.id}`} className={linkClass}>View handoff</Link>
+        {state.existed ? "This handoff already has a receipt. Retrying does not restore access." : "Handoff recorded."}{" "}
+        <Link to={`/handoffs?receipt=${state.id}`} className={linkClass}>View handoff</Link>
       </p>}
     </section>}
   </>;

@@ -3,16 +3,16 @@ import { Link, useSearchParams } from "react-router";
 import { useAuth } from "../auth/AuthContext";
 import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
-import { getHandoff, isHandoffUnavailable, listHandoffs, revokeHandoff, type HandoffDetail, type HandoffInbox, type HandoffReceipt } from "../services/api";
+import { getHandoff, handoffError, listHandoffs, revokeHandoff, type HandoffDetail, type HandoffInbox, type HandoffReceipt } from "../services/api";
 import { HandoffResultContent } from "./ShareResult";
 
 const muted = "text-sm text-gray-600 dark:text-gray-400";
 const panelClass = "min-w-0 space-y-3 rounded-xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]";
 const linkClass = "text-sm font-medium text-brand-600 underline underline-offset-2 dark:text-brand-400";
 
-type Load<T> = { status: "loading" | "error" } | { status: "ready"; data: T };
+type Load<T> = { status: "loading" | "error" | "sign-in" } | { status: "ready"; data: T };
 type Detail = Load<HandoffDetail> | { status: "unavailable" };
-type Revocation = "idle" | "confirm" | "pending" | "retry" | "revoked" | "unavailable";
+type Revocation = "idle" | "confirm" | "pending" | "retry" | "revoked" | "unavailable" | "sign-in";
 
 function ReceiptTime({ instant }: { instant: string }) {
   return <time dateTime={instant}>{new Date(instant).toLocaleString()}</time>;
@@ -60,7 +60,7 @@ function ReceiptDetail({ token, id, isSender, serverRevoked, refreshList, listRe
     getHandoff(token, id, controller.signal).then((data) => {
       if (!controller.signal.aborted) setDetail({ status: "ready", data });
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setDetail({ status: isHandoffUnavailable(error) ? "unavailable" : "error" });
+      if (!controller.signal.aborted) setDetail({ status: handoffError(error) });
     });
     return () => controller.abort();
   }, [id, listRevision, revision, revoked, token]);
@@ -74,12 +74,9 @@ function ReceiptDetail({ token, id, isSender, serverRevoked, refreshList, listRe
       setRevocation("revoked");
       refreshList();
     } catch (error: unknown) {
-      if (isHandoffUnavailable(error)) {
-        setRevocation("unavailable");
-        refreshList();
-      } else {
-        setRevocation("retry");
-      }
+      const status = handoffError(error);
+      setRevocation(status === "error" ? "retry" : status);
+      if (status === "unavailable") refreshList();
     }
   }
 
@@ -92,6 +89,7 @@ function ReceiptDetail({ token, id, isSender, serverRevoked, refreshList, listRe
     {revoked ? <p role="status" className={muted}>Handoff revoked. Its result is no longer available here.</p>
       : revocation === "pending" ? <p role="status" className={muted}>Revoking handoff…</p>
       : revocation === "retry" ? <p role="alert" className={muted}>Orin could not confirm the revocation. Retry the same handoff.</p>
+      : revocation === "sign-in" || detail.status === "sign-in" ? <Link to="/login" className={linkClass}>Sign in again to view this handoff</Link>
       : revocation === "unavailable" || detail.status === "unavailable" ? <p role="status" className={muted}>This handoff is no longer available.</p>
       : detail.status === "loading" ? <p role="status" className={muted}>Loading handoff…</p>
       : detail.status === "error" ? <p role="alert" className={muted}>Unable to load this handoff.</p>
@@ -107,7 +105,8 @@ function ReceiptDetail({ token, id, isSender, serverRevoked, refreshList, listRe
           <HandoffResultContent result={detail.data.result} />
         </section>
       </>}
-    {!revoked && !checkingRevocation && revocation !== "unavailable" && detail.status !== "loading" && <div className="flex flex-wrap gap-2">
+    {!revoked && !checkingRevocation && revocation !== "unavailable" && revocation !== "sign-in"
+      && detail.status !== "loading" && detail.status !== "sign-in" && <div className="flex flex-wrap gap-2">
       <Button size="sm" variant="outline" onClick={() => {
         setRevision((value) => value + 1);
       }}>{detail.status === "error" ? "Retry loading handoff" : "Refresh handoff"}</Button>
@@ -141,8 +140,8 @@ function HandoffDashboard({ token }: { token: string }) {
     const controller = new AbortController();
     listHandoffs(token, controller.signal).then((data) => {
       if (!controller.signal.aborted) setInbox({ status: "ready", data });
-    }).catch(() => {
-      if (!controller.signal.aborted) setInbox({ status: "error" });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setInbox({ status: handoffError(error) === "sign-in" ? "sign-in" : "error" });
     });
     return () => controller.abort();
   }, [revision, token]);
@@ -158,6 +157,7 @@ function HandoffDashboard({ token }: { token: string }) {
         </Button>
       </div>
       {inbox.status === "loading" ? <p role="status" className={muted}>Loading handoffs…</p>
+        : inbox.status === "sign-in" ? <Link to="/login" className={linkClass}>Sign in again to view your handoffs</Link>
         : inbox.status === "error" ? <p role="alert" className={muted}>Unable to load your handoffs.</p>
         : inbox.status === "ready" && <div className="space-y-4 divide-y divide-gray-200 dark:divide-gray-800">
           <ReceiptList title="Received" receipts={inbox.data.received} activeId={id} />

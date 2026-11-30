@@ -76,13 +76,14 @@ Recommended components:
 
 ## 5. Rollback
 
+`0020_matter_handoffs` refuses to downgrade once a matter exists. Matters
+cannot be deleted through the API. Keep a compatible release or restore a
+backup from before matter setup.
+
 Before downgrading below `0019_calendar_meeting`, check for meeting watches.
 The migration refuses to downgrade if any exist, including revoked and
 expired watches. Revocation does not remove their history. Use a compatible
 release or restore a pre-calendar backup instead of downgrading that database.
-
-`0020_matter_handoffs` refuses to downgrade once a matter exists. Keep a
-compatible release or restore a backup from before matter setup.
 
 Before downgrading past `0018`, revoke watches with remembered resolutions.
 Revocation clears their saved decisions, including expired ones. The
@@ -309,8 +310,11 @@ No role, meeting attendee, or existing library access counts as a matter grant.
    with `name` and `source_document_ids`. Include all documents that may
    contribute to the shared watch result, not just its citations.
 2. For each person who needs access, send `POST /api/v1/matters/<id>/grants`
-   with `user_id` and an `Idempotency-Key` containing a UUID. Retain the key
-   for retries. Give the watch owner and intended recipient separate grants.
+   with `user_id` and an `Idempotency-Key` containing a UUID. Reuse the key
+   only for retries. To grant access again after revocation, use a new key.
+   Give the watch owner and intended recipient separate grants.
+   `GET /api/v1/matters` distinguishes the caller's active grant (`granted`)
+   from a matter they can see as an admin.
 3. In the watch history, open the current report, choose the matter and one
    eligible recipient, then confirm. The recipient sees the confirmed text
    and citations under **Handoffs**, not the watch, its questions, or later

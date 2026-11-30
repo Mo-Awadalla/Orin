@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from unicodedata import normalize
 from uuid import UUID
 
 from flask import Blueprint, abort, jsonify, make_response, request
@@ -53,13 +54,10 @@ def create_matter():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or data.keys() != {"name", "source_document_ids"}:
         return jsonify({"error": "Send name and source_document_ids."}), 400
-    name = data["name"]
-    if not isinstance(name, str) or len(name) > 200 or "\x00" in name or not (name := name.strip()):
-        return jsonify({"error": "Name must contain 1 to 200 characters."}), 400
-    try:
-        name.encode("utf-8")
-    except UnicodeError:
-        return jsonify({"error": "Name must be valid Unicode."}), 400
+    raw_name = data["name"]
+    name = normalize("NFC", raw_name.strip()) if isinstance(raw_name, str) else ""
+    if not 1 <= len(name) <= 200 or not name.isprintable():
+        return jsonify({"error": "Name must contain 1 to 200 printable characters."}), 400
     ids = data["source_document_ids"]
     if (
         not isinstance(ids, list) or not 1 <= len(ids) <= MAX_SOURCE_DOCUMENTS
@@ -91,14 +89,15 @@ def list_matters():
     active_user = lock_active_users(tenant_id, (user_id,)).get(user_id)
     if active_user is None:
         return jsonify({"error": "Unauthorized"}), 401
-    query = select(Matter).where(Matter.tenant_id == tenant_id).order_by(Matter.id)
+    granted = select(MatterGrant.id).where(
+        MatterGrant.matter_id == Matter.id, MatterGrant.user_id == user_id, MatterGrant.revoked_at.is_(None),
+    ).exists()
+    query = select(Matter, granted.label("granted")).where(Matter.tenant_id == tenant_id).order_by(Matter.id)
     if active_user.role != UserRole.ADMIN:
-        query = query.where(select(MatterGrant.id).where(
-            MatterGrant.matter_id == Matter.id, MatterGrant.user_id == user_id, MatterGrant.revoked_at.is_(None),
-        ).exists())
-    matters = db.session.scalars(query)
+        query = query.where(granted)
     return jsonify({"matters": [
-        {"id": matter.id, "name": matter.name, "source_document_ids": _source_ids(matter)} for matter in matters
+        {"id": matter.id, "name": matter.name, "source_document_ids": _source_ids(matter), "granted": allowed}
+        for matter, allowed in db.session.execute(query)
     ]})
 
 

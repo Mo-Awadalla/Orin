@@ -596,18 +596,22 @@ export async function listHandoffOptions(token: string, runId: number, signal: A
   return handleResponse(response);
 }
 
-export async function createHandoff(token: string, runId: number, matterId: number, recipientId: number): Promise<{ id: number }> {
+export async function createHandoff(
+  token: string, runId: number, matterId: number, recipientId: number,
+): Promise<{ id: number; existed: boolean }> {
   const response = await fetch(`${BASE_URL}/handoffs`, {
     method: "POST",
     headers: { ...authHeaders(token), "Content-Type": "application/json" },
     body: JSON.stringify({ run_id: runId, matter_id: matterId, recipient_id: recipientId, confirmed: true }),
   });
-  return handleResponse(response);
+  const { id } = await handleResponse<{ id: number }>(response);
+  return { id, existed: response.status === 200 };
 }
 
-export function isHandoffUnavailable(error: unknown): boolean {
-  return error instanceof ApiError
-    && (error.status === 401 || error.status === 403 || error.status === 404 || error.status === 409);
+export function handoffError(error: unknown): "sign-in" | "unavailable" | "error" {
+  if (!(error instanceof ApiError)) return "error";
+  if (error.status === 401) return "sign-in";
+  return error.status === 403 || error.status === 404 || error.status === 409 ? "unavailable" : "error";
 }
 
 export async function listHandoffs(token: string, signal: AbortSignal): Promise<HandoffInbox> {

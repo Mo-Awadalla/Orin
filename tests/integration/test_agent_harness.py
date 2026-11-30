@@ -1909,6 +1909,24 @@ def _grant_matter(client, admin, matter_id, user_id, *, key=None, expected=201):
     return response.json["id"]
 
 
+def test_matter_scope_and_admin_visibility_do_not_grant_access(agent_app):
+    client, owner, peer, doc, other = agent_app
+    url = "/api/v1/matters"
+    scope = {"name": "Matière fictive", "source_document_ids": [doc, other]}
+    first = client.post(url, headers=owner, json=scope)
+    assert first.status_code == 201
+    assert client.post(url, headers=peer, json=scope).status_code == 403
+    duplicate = client.post(url, headers=owner, json={
+        "name": "Matie\u0300re fictive", "source_document_ids": [other, doc],
+    })
+    assert duplicate.status_code == 200 and duplicate.json["id"] == first.json["id"]
+    assert client.post(url, headers=owner, json={**scope, "source_document_ids": [doc]}).status_code == 409
+    assert client.post(url, headers=owner, json={**scope, "name": "Filing \u202EREV"}).status_code == 400
+    assert client.get(url, headers=peer).json == {"matters": []}
+    matter, = client.get(url, headers=owner).json["matters"]
+    assert matter["id"] == first.json["id"] and matter["granted"] is False
+
+
 def test_handoff_requires_independent_matter_access_and_delivers_exact_report_once(completed_handoff_report):
     client, owner, peer, owner_id, peer_id, documents, watch_id, run = completed_handoff_report
     handoffs = "/api/v1/handoffs"
@@ -1952,6 +1970,7 @@ def test_handoff_requires_independent_matter_access_and_delivers_exact_report_on
     assert sorted((first.status_code, second.status_code)) == [200, 201]
     receipt_id = first.json["id"]
     assert second.json["id"] == receipt_id
+    assert client.get(options, headers=owner).json == {"matters": []}
     assert [item["id"] for item in client.get(handoffs, headers=peer).json["received"]] == [receipt_id]
     receipt_url = f"{handoffs}/{receipt_id}"
     opened = client.get(receipt_url, headers=peer)
@@ -1965,6 +1984,7 @@ def test_handoff_requires_independent_matter_access_and_delivers_exact_report_on
     assert client.get(receipt_url, headers=peer).status_code == 404
     replay = client.post(handoffs, headers=owner, json=request)
     assert replay.status_code == 200 and replay.json["id"] == receipt_id
+    assert client.get(options, headers=owner).json == {"matters": []}
     sent, = client.get(handoffs, headers=owner).json["sent"]
     assert sent["id"] == receipt_id and sent["revoked_at"] is not None
 
