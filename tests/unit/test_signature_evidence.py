@@ -282,3 +282,10 @@ def test_visual_ink_in_an_illustrative_signature_block_is_not_final():
     status, evidence = classifier.analyze_signatures('', page_session=session)
     assert status == 'supporting'
     assert not evidence['has_signatures'] and evidence['detections'] == []
+
+
+def test_party_name_at_start_of_line_does_not_open_an_example_section():
+    text = 'SIGNATURE PAGE\nExample Customer Corporation\n/s/ Alice Brown'
+    status, evidence = DocumentStatusClassifier().analyze_signatures(text)
+    assert status == 'final'
+    assert evidence['signatures_found'] == ['/s/ Alice Brown']

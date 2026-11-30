@@ -4,7 +4,9 @@ from typing import NamedTuple
 
 _CUE = re.compile(
     r"^(?:(?:exhibit|schedule|appendix)\s+[A-Z0-9]+\s*[-:–—]\s*)?"
-    r"(?:example|sample|specimen|illustration)(?:\b|\s*[:：])|"
+    r"(?:example|sample|specimen|illustration)"
+    r"(?:\s*(?:[:：]|$)|\s+(?:of\b|(?:certificate of completion|electronic signing record|"
+    r"signature (?:format|block|page)|execution (?:format|block|page)|party details)\s*[:.]?$))|"
     r"^(?:for reference only|for illustrative purposes only|illustrative purposes only)\s*[:.]?$",
     re.I,
 )
