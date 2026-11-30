@@ -202,6 +202,8 @@ def test_standalone_captions_bind_the_space_on_the_correct_side(layout, signed):
 
 @pytest.mark.parametrize('text', [
     'Example signature format:\nFor reference only\n/s/ Jane Smith',
+    'Sample Signature\n/s/ Jane Smith',
+    'Example Signature\n/s/ Jane Smith',
     'Example signature format:\n1. Signer\n/s/ Jane Smith',
     'Example signature format:\n1. Signer\nSignature: /s/ Jane Smith',
     'Example signature format:\n1. Signer\nName: Jane Smith\n2. Signature\n/s/ Jane Smith',

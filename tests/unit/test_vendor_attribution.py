@@ -265,6 +265,8 @@ def test_address_preamble_never_attaches_a_role_across_two_entities():
 
 @pytest.mark.parametrize('text', [
     'Example of party details:\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
+    'Sample Parties\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
+    'Example Parties\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
     'Example of party details:\n1. Parties\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
     'Example of party details:\n1. Parties\nCustomer: Example Client Inc.\n2. Supplier\nSupplier: Example Holdings LLC',
 ])
