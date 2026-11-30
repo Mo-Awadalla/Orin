@@ -5,8 +5,8 @@ import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
 import WatchHistory, { type BriefApproval, type WatchChangeAttempt, type WatchChangeTarget } from "./WatchHistory";
 import {
-  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, forgetWatchResolution, listDocuments, listWatches, revokeWatch,
-  type BriefMode, type Document, type Watch, type WatchQuestion, type WatchReportMode, type WatchTrigger,
+  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, draftWatchTiming, forgetWatchResolution, listDocuments, listWatches, revokeWatch,
+  type BriefMode, type Document, type Watch, type WatchQuestion, type WatchReportMode, type WatchTimingDraft, type WatchTrigger,
 } from "../services/api";
 
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -55,6 +55,13 @@ type Setup =
   | { state: "edit" }
   | { state: "review" | "saving" | "uncertain"; review: Review };
 
+type TimingFields = { kind: WatchTrigger["kind"]; weekday: number; time: string; timezone: string };
+
+type TimingDraft =
+  | WatchTimingDraft
+  | { state: "manual" | "loading" | "instruction_changed" }
+  | { state: "error"; message: string };
+
 function timing(trigger: WatchTrigger) {
   return trigger.kind === "on_change" ? "When a selected source changes"
     : `Every ${weekdays[trigger.weekday]} at ${trigger.time} (${trigger.timezone})`;
@@ -67,12 +74,15 @@ function message(error: unknown, fallback: string) {
 function WatchSetup({ token, onChange }: { token: string; onChange: () => Promise<void> }) {
   const [instruction, setInstruction] = useState("");
   const [selected, setSelected] = useState<Document[]>([]);
-  const [kind, setKind] = useState<WatchTrigger["kind"]>("on_change");
+  const [manualTiming, setManualTiming] = useState<TimingFields>(() => ({
+    kind: "on_change", weekday: 0, time: "",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  }));
+  const [timingDraft, setTimingDraft] = useState<TimingDraft>({ state: "manual" });
+  const { kind, weekday, time, timezone } = manualTiming;
+  const timingReady = timingDraft.state === "manual";
   const [output, setOutput] = useState<WatchOutput>(defaultOutput);
   const { reportMode, briefMode } = output;
-  const [weekday, setWeekday] = useState(0);
-  const [time, setTime] = useState("");
-  const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const [setup, setSetup] = useState<Setup>({ state: "edit" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -83,6 +93,9 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   const [sourceError, setSourceError] = useState("");
   const [loadingSources, setLoadingSources] = useState(true);
   const instructionInput = useRef<HTMLTextAreaElement>(null);
+  const timingRequest = useRef<AbortController | null>(null);
+  const timingInput = useRef<HTMLSelectElement>(null);
+  const focusTiming = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const previousStage = useRef(setup.state);
 
@@ -92,6 +105,15 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     if (setup.state === "edit" && previous !== "edit") instructionInput.current?.focus();
     if (setup.state === "review" && previous === "edit") reviewHeading.current?.focus();
   }, [setup.state]);
+
+  useEffect(() => () => timingRequest.current?.abort(), []);
+
+  useEffect(() => {
+    if (timingReady && focusTiming.current) {
+      focusTiming.current = false;
+      timingInput.current?.focus();
+    }
+  }, [timingReady]);
 
   useEffect(() => {
     let active = true;
@@ -112,8 +134,56 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     return () => { active = false; };
   }, [page, search, token]);
 
+  function changeInstruction(value: string) {
+    timingRequest.current?.abort();
+    setInstruction(value);
+    setTimingDraft((draft) => draft.state === "manual" ? draft : { state: "instruction_changed" });
+  }
+
+  async function suggestTiming() {
+    if (!instruction.trim() || timingRequest.current?.signal.aborted === false) return;
+    const request = new AbortController();
+    timingRequest.current = request;
+    setTimingDraft({ state: "loading" });
+    setError("");
+    setNotice("");
+    try {
+      const draft = await draftWatchTiming(token, instruction, request.signal);
+      if (!request.signal.aborted) setTimingDraft(draft);
+    } catch (error) {
+      if (!request.signal.aborted) setTimingDraft({ state: "error", message: message(error, "Unable to suggest timing.") });
+    } finally {
+      if (timingRequest.current === request) timingRequest.current = null;
+    }
+  }
+
+  function keepCompatibleOutput(next: WatchTrigger["kind"]) {
+    setOutput((current) => (next === "on_change" && current.reportMode === "open_items")
+      || (next === "weekly" && current.briefMode === "standing") ? defaultOutput : current);
+  }
+
+  function changeTiming(fields: Partial<TimingFields>) {
+    setManualTiming((current) => ({ ...current, ...fields }));
+    if (fields.kind) keepCompatibleOutput(fields.kind);
+  }
+
+  function applySuggestedTiming(trigger: WatchTrigger) {
+    keepCompatibleOutput(trigger.kind);
+    focusTiming.current = true;
+    setManualTiming((current) => ({ ...current, ...trigger }));
+    setTimingDraft({ state: "manual" });
+  }
+
+  function keepManualTiming() {
+    timingRequest.current?.abort();
+    keepCompatibleOutput(manualTiming.kind);
+    focusTiming.current = true;
+    setTimingDraft({ state: "manual" });
+  }
+
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!timingReady) return;
     setNotice("");
     setError("");
     if (!instruction.trim() || !selected.length) {
@@ -122,7 +192,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     }
     if (kind === "weekly") {
       try {
-        new Intl.DateTimeFormat(undefined, { timeZone: zone.trim() });
+        new Intl.DateTimeFormat(undefined, { timeZone: timezone.trim() });
       } catch {
         setError("Enter a valid time zone, such as America/New_York or UTC.");
         return;
@@ -136,7 +206,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     setSetup({ state: "review", review: {
       key,
       instruction: instruction.trim(), sources: selected,
-      trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: zone.trim() },
+      trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: timezone.trim() },
       output,
     } });
   }
@@ -166,6 +236,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
       return;
     }
     setInstruction("");
+    setTimingDraft({ state: "manual" });
     setSelected([]);
     setOutput(defaultOutput);
     setSetup({ state: "edit" });
@@ -183,7 +254,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
           <label className="grid gap-1.5 text-sm font-medium">
             What should Orin watch for?
             <textarea ref={instructionInput} className={fieldClass} rows={3} required maxLength={2000} value={instruction}
-              onChange={(e) => setInstruction(e.target.value)} placeholder="Tell me when a decision changes." />
+              onChange={(e) => changeInstruction(e.target.value)} placeholder="Tell me when a decision changes." />
           </label>
           <fieldset className="min-w-0 space-y-2">
             <legend className="text-sm font-medium">Source documents</legend>
@@ -224,65 +295,80 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               </ul>
             </div>
           </fieldset>
-          <label className="grid gap-1.5 text-sm font-medium">
-            When should Orin check?
-            <select className={selectClass} value={kind} onChange={(e) => {
-              const next = e.target.value === "weekly" ? "weekly" : "on_change";
-              setKind(next);
-              if (next === "on_change") setOutput({ reportMode: "summary", briefMode });
-              if (next === "weekly" && briefMode === "standing") setOutput(defaultOutput);
-            }}>
-              <option value="on_change">When a selected source changes</option>
-              <option value="weekly">Every week</option>
-            </select>
-          </label>
-          {kind === "weekly" && <div className="grid gap-3 sm:grid-cols-3">
-            <label className="grid gap-1.5 text-sm font-medium">Weekday
-              <select className={selectClass} value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
-                {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
+          <div className="space-y-2">
+            <div>
+              <button type="button" className={`${secondary} aria-disabled:opacity-50`} disabled={!instruction.trim()}
+                aria-disabled={timingDraft.state === "loading"} onClick={() => void suggestTiming()}>Suggest timing</button>
+            </div>
+            <p role="status" className={timingDraft.state === "manual" ? "sr-only" : muted}>
+              {timingDraft.state === "loading" && "Suggesting timing…"}
+              {timingDraft.state === "suggested" && <>Suggested timing: {timing(timingDraft.trigger)}.</>}
+              {timingDraft.state === "instruction_changed" && "Instruction changed. Suggest timing again or use manual timing."}
+              {(timingDraft.state === "needs_clarification" || timingDraft.state === "error") && timingDraft.message}
+            </p>
+            {!timingReady && <div className="flex flex-wrap gap-2">
+              {timingDraft.state === "suggested" && <button type="button" className={secondary}
+                onClick={() => applySuggestedTiming(timingDraft.trigger)}>Use suggested timing</button>}
+              <button type="button" className={secondary} onClick={keepManualTiming}>Use manual timing</button>
+            </div>}
+          </div>
+          {timingReady && <>
+            <label className="grid gap-1.5 text-sm font-medium">
+              When should Orin check?
+              <select ref={timingInput} className={selectClass} value={kind}
+                onChange={(e) => changeTiming({ kind: e.target.value === "weekly" ? "weekly" : "on_change" })}>
+                <option value="on_change">When a selected source changes</option>
+                <option value="weekly">Every week</option>
               </select>
             </label>
-            <label className="grid gap-1.5 text-sm font-medium">Local time
-              <input className={fieldClass} type="time" required value={time} onChange={(e) => setTime(e.target.value)} />
-            </label>
-            <label className="grid gap-1.5 text-sm font-medium">Time zone
-              <input className={fieldClass} required value={zone} onChange={(e) => setZone(e.target.value)} />
-            </label>
-          </div>}
-          {kind === "weekly" && <label className="grid gap-1.5 text-sm font-medium">
-            Report mode
-            <select className={selectClass} value={reportMode} onChange={(e) => {
-              setOutput(e.target.value === "open_items"
-                ? { reportMode: "open_items", briefMode: "none" }
-                : { reportMode: "summary", briefMode });
-            }}>
-              <option value="summary">{reportModes.summary}</option>
-              <option value="open_items">{reportModes.open_items}</option>
-            </select>
-          </label>}
-          <div className="grid gap-1.5">
-            <label htmlFor="watch-brief-mode" className="text-sm font-medium">Private brief permission</label>
-            <select id="watch-brief-mode" className={`${selectClass} disabled:opacity-50`} value={briefMode}
-              disabled={reportMode === "open_items"}
-              aria-describedby={kind === "weekly" ? "weekly-brief-permission" : undefined}
-              onChange={(e) => {
-                const value = e.target.value;
-                setOutput({
-                  reportMode: "summary",
-                  briefMode: value === "propose" || (kind === "on_change" && value === "standing") ? value : "none",
-                });
+            {kind === "weekly" && <div className="grid gap-3 sm:grid-cols-3">
+              <label className="grid gap-1.5 text-sm font-medium">Weekday
+                <select className={selectClass} value={weekday} onChange={(e) => changeTiming({ weekday: Number(e.target.value) })}>
+                  {weekdays.map((day, index) => <option key={day} value={index}>{day}</option>)}
+                </select>
+              </label>
+              <label className="grid gap-1.5 text-sm font-medium">Local time
+                <input className={fieldClass} type="time" required value={time} onChange={(e) => changeTiming({ time: e.target.value })} />
+              </label>
+              <label className="grid gap-1.5 text-sm font-medium">Time zone
+                <input className={fieldClass} required value={timezone} onChange={(e) => changeTiming({ timezone: e.target.value })} />
+              </label>
+            </div>}
+            {kind === "weekly" && <label className="grid gap-1.5 text-sm font-medium">
+              Report mode
+              <select className={selectClass} value={reportMode} onChange={(e) => {
+                setOutput(e.target.value === "open_items"
+                  ? { reportMode: "open_items", briefMode: "none" }
+                  : { reportMode: "summary", briefMode });
               }}>
-              <option value="none">{briefPermissions.none.label}</option>
-              <option value="propose">{briefPermissions.propose.label}</option>
-              {kind === "on_change" && <option value="standing">{briefPermissions.standing.label}</option>}
-            </select>
-            {kind === "weekly" && <p id="weekly-brief-permission" className={muted}>
-              {reportMode === "open_items"
-                ? "An open-items digest cannot replace or propose changes to your private brief."
-                : "Automatic replacement is available only for watches that run when a source changes."}
-            </p>}
-          </div>
-          <div><Button size="sm">Review watch</Button></div>
+                <option value="summary">{reportModes.summary}</option>
+                <option value="open_items">{reportModes.open_items}</option>
+              </select>
+            </label>}
+            <div className="grid gap-1.5">
+              <label htmlFor="watch-brief-mode" className="text-sm font-medium">Private brief permission</label>
+              <select id="watch-brief-mode" className={`${selectClass} disabled:opacity-50`} value={briefMode}
+                disabled={reportMode === "open_items"}
+                aria-describedby={kind === "weekly" ? "weekly-brief-permission" : undefined}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setOutput({
+                    reportMode: "summary",
+                    briefMode: value === "propose" || (kind === "on_change" && value === "standing") ? value : "none",
+                  });
+                }}>
+                <option value="none">{briefPermissions.none.label}</option>
+                <option value="propose">{briefPermissions.propose.label}</option>
+                {kind === "on_change" && <option value="standing">{briefPermissions.standing.label}</option>}
+              </select>
+              {kind === "weekly" && <p id="weekly-brief-permission" className={muted}>
+                {reportMode === "open_items"
+                  ? "An open-items digest cannot replace or propose changes to your private brief."
+                  : "Automatic replacement is available only for watches that run when a source changes."}
+              </p>}
+            </div>
+          </>}
+          <div><Button size="sm" disabled={!timingReady}>Review watch</Button></div>
         </form>
       ) : (
         <div className="mt-4 space-y-4">
@@ -310,6 +396,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
             <Button variant="outline" size="sm" disabled={setup.state === "saving"} onClick={() => {
               if (setup.state === "uncertain") {
                 setInstruction("");
+                setTimingDraft({ state: "manual" });
                 setSelected([]);
                 setOutput(defaultOutput);
               }

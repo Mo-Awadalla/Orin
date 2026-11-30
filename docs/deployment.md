@@ -152,6 +152,16 @@ watch's private working brief:
 Review the instruction, sources, schedule, and permission. Then select
 **Confirm and start watch**.
 
+To draft timing from the instruction, select **Suggest timing**. For example,
+write `Check every Friday at 09:00 UTC`. Orin can propose a weekly time or a
+check when a selected source changes. If the timing is incomplete or
+unsupported, choose it manually. A proposal never starts a watch or selects
+sources, permissions, or recipients.
+
+API clients can send `{"instruction": "Check every Friday at 09:00 UTC"}`
+to `POST /api/v1/watches/timing-draft`. A suggested trigger still requires
+confirmation through the watch creation endpoint.
+
 Approval applies to the exact proposal, not to later replacements. A changed
 source or a newer brief version invalidates a pending proposal.
 

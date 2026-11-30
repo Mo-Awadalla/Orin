@@ -388,6 +388,10 @@ export type WatchTrigger =
   | { kind: "on_change" }
   | { kind: "weekly"; weekday: number; time: string; timezone: string };
 
+export type WatchTimingDraft =
+  | { state: "suggested"; trigger: WatchTrigger }
+  | { state: "needs_clarification"; message: string };
+
 export type BriefMode = "none" | "propose" | "standing";
 export type WatchReportMode = "summary" | "open_items";
 
@@ -418,6 +422,16 @@ export interface Watch extends WatchDefinition {
 export async function listWatches(token: string): Promise<{ watches: Watch[] }> {
   const response = await fetch(`${BASE_URL}/watches`, { headers: authHeaders(token) });
   return handleResponse<{ watches: Watch[] }>(response);
+}
+
+export async function draftWatchTiming(token: string, instruction: string, signal: AbortSignal): Promise<WatchTimingDraft> {
+  const response = await fetch(`${BASE_URL}/watches/timing-draft`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ instruction }),
+    signal,
+  });
+  return handleResponse<WatchTimingDraft>(response);
 }
 
 export async function createWatch(token: string, key: string, definition: WatchDefinition): Promise<{ existed: boolean }> {

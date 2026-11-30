@@ -12,7 +12,7 @@ from ..extensions import db
 from .briefs import action_view
 from .models import BriefAction, BriefMode, Outcome, ReportMode, Watch, WatchResolution, WatchRun
 from .resolutions import current_resolutions, discard_expired_resolutions
-from .schedule import next_due, parse_trigger
+from .schedule import next_due, parse_trigger, suggest_trigger
 from .sources import MAX_SOURCE_DOCUMENTS, lock_authorized_sources, sources_are_authorized
 
 watches_bp = Blueprint("watches", __name__, url_prefix="/api/v1/watches")
@@ -33,6 +33,16 @@ def no_watch_cache(response):
     return response
 
 
+def _parse_instruction(value: object) -> str:
+    if not isinstance(value, str) or len(value) > 2000 or "\x00" in value or not (instruction := value.strip()):
+        raise ValueError("Instruction must contain 1 to 2000 characters.")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise ValueError("Instruction must be valid Unicode.") from None
+    return instruction
+
+
 def _parse_definition(data):
     fields = {"instruction", "source_document_ids", "trigger", "confirmed"}
     if not isinstance(data, dict) or data.keys() - {"brief_mode", "report_mode"} != fields:
@@ -41,13 +51,7 @@ def _parse_definition(data):
         )
     if data["confirmed"] is not True:
         raise ValueError("The user must explicitly confirm the watch.")
-    instruction = data["instruction"]
-    if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 2000 or "\x00" in instruction:
-        raise ValueError("Instruction must contain 1 to 2000 characters.")
-    try:
-        instruction.encode("utf-8")
-    except UnicodeError:
-        raise ValueError("Instruction must be valid Unicode.") from None
+    instruction = _parse_instruction(data["instruction"])
     ids = data["source_document_ids"]
     if (
         not isinstance(ids, list) or not 1 <= len(ids) <= MAX_SOURCE_DOCUMENTS
@@ -66,7 +70,7 @@ def _parse_definition(data):
         raise ValueError("report_mode must be summary or open_items.")
     if report_mode == ReportMode.OPEN_ITEMS and (trigger["kind"] != "weekly" or mode != BriefMode.NONE):
         raise ValueError("Open-item reports require a weekly watch with brief_mode none.")
-    return instruction.strip(), sorted(ids), trigger, mode, report_mode
+    return instruction, sorted(ids), trigger, mode, report_mode
 
 
 def _owned_watches():
@@ -76,6 +80,28 @@ def _owned_watches():
 
 def _not_found():
     return jsonify({"error": "Watch not found"}), 404
+
+
+@watches_bp.post("/timing-draft")
+def draft_timing():
+    data = request.get_json(silent=True)
+    try:
+        if not isinstance(data, dict) or data.keys() != {"instruction"}:
+            raise ValueError("Send instruction.")
+        instruction = _parse_instruction(data["instruction"])
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
+    trigger = suggest_trigger(instruction)
+    if trigger is None:
+        return jsonify({
+            "state": "needs_clarification",
+            "message": (
+                "Orin couldn't find a supported timing. Choose timing manually or try "
+                "'Check every Friday at 09:00 UTC'."
+            ),
+        })
+    return jsonify({"state": "suggested", "trigger": trigger})
 
 
 @watches_bp.post("")

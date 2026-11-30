@@ -1028,6 +1028,64 @@ def test_scheduler_scrubs_all_tasks_after_source_access_is_lost_and_restored(
     assert run["report"] is None and run["question"] is None and run["citations"] == []
 
 
+def test_timing_draft_suggests_exact_schedule_without_starting_watch(agent_app):
+    client, owner, _, doc, _ = agent_app
+    watches = "/api/v1/watches"
+    url = f"{watches}/timing-draft"
+    change = "Tell me immediately when a decision changes."
+    weekly = "Give me a digest of unresolved items every Friday at 9 am in America/New_York."
+    assert client.post(url, json={"instruction": change}).status_code == 401
+    assert client.post(url, headers=owner, json={"instruction": "  "}).status_code == 400
+    assert client.post(url, headers=owner, json={"instruction": "x" * 2001}).status_code == 400
+    assert client.post(url, headers=owner, json={"instruction": "\ud800"}).status_code == 400
+    assert client.post(url, headers=owner, json={"instruction": change, "confirmed": True}).status_code == 400
+
+    def draft(instruction):
+        response = client.post(url, headers=owner, json={"instruction": instruction})
+        assert response.status_code == 200, (instruction, response.json)
+        return response.json
+
+    assert draft(change) == {"state": "suggested", "trigger": {"kind": "on_change"}}
+    assert draft("Tell me when the filing deadline changes.") == draft(change)
+    suggested = draft(weekly)
+    assert suggested == {"state": "suggested", "trigger": {
+        "kind": "weekly", "weekday": 4, "time": "09:00", "timezone": "America/New_York",
+    }}
+    assert draft("Give me a digest of changes every Friday at 9 am in America/New_York.") == suggested
+    for instruction in (
+        "Give me a Friday digest of unresolved items.",
+        "Check every Friday at 9 am.",
+        "Check every Friday at 9 America/New_York.",
+        "Check every Friday at 09:00 Mars/Unknown.",
+        "Don't check every Friday at 09:00 UTC.",
+        "Check every Friday at 09:00 UTC except holidays.",
+        "Tell me when a decision changes or every Friday at 09:00 UTC.",
+        "Give me a digest only every Friday at 09:00 UTC.",
+        "Tell me when a decision before Friday changes.",
+        "Give me no digest every Friday at 09:00 UTC.",
+        "Give me a digest excluding holidays every Friday at 09:00 UTC.",
+        "Give me a biweekly digest every Friday at 09:00 UTC.",
+        "Give me a digest starting next month every Friday at 09:00 UTC.",
+        "Tell me when the decision no longer changes.",
+        'The example is "Check every Friday at 09:00 UTC".',
+        "Prepare a brief two hours before my next meeting.",
+    ):
+        result = draft(instruction)
+        assert result["state"] == "needs_clarification" and "trigger" not in result
+    assert client.get(watches, headers=owner).json == {"watches": []}
+
+    definition = {"instruction": weekly, "source_document_ids": [doc], "trigger": suggested["trigger"]}
+    assert client.post(watches, headers=owner, json={**definition, "confirmed": False}).status_code == 400
+    assert client.post(watches, headers=owner, json={
+        **definition, "confirmed": True, "brief_mode": "standing",
+    }).status_code == 400
+    assert client.post(watches, headers=owner, json={
+        **definition, "confirmed": True, "source_document_ids": [2_147_483_647],
+    }).status_code == 404
+    assert client.post(watches, headers=owner, json={**definition, "confirmed": True}).status_code == 201
+    assert client.get(watches, headers=owner).json["watches"][0]["trigger"] == suggested["trigger"]
+
+
 def test_watch_creation_waits_for_owner_deactivation_gate(agent_app):
     from sqlalchemy import select, text
 
