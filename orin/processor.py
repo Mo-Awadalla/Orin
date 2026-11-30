@@ -54,15 +54,21 @@ class DocumentProcessor:
                 continue
 
             logging.info(f"Processing vendor folder: {vendor_folder}")
+            output_dirs = (f"{vendor_folder}_final", f"{vendor_folder}_supporting")
             if create_subfolders:
-                self._create_vendor_subfolders(vendor_path, vendor_folder)
+                for name in output_dirs:
+                    os.makedirs(os.path.join(vendor_path, name), exist_ok=True)
 
             for root, dirs, files in os.walk(vendor_path):
+                if create_subfolders and root == vendor_path:
+                    dirs[:] = [name for name in dirs if name not in output_dirs]
                 for file in files:
                     file_path = os.path.join(root, file)
                     file_ext = os.path.splitext(file)[1].lower()
                     if file_ext in self.cfg.SUPPORTED_EXTENSIONS:
                         try:
+                            if not create_subfolders and self._is_filed_output(file_path):
+                                continue
                             self._process_single_file(
                                 file_path, vendor_folder, vendor_path,
                                 create_subfolders, naming_format
@@ -71,11 +77,20 @@ class DocumentProcessor:
                             logging.error(f"Error processing {file_path}: {e}")
                             self._move_to_error_folder(file_path, str(e))
 
-    def _create_vendor_subfolders(self, vendor_path, vendor_name):
-        """Create organized subfolders for vendor."""
-        for subfolder in ('_final', '_supporting'):
-            subfolder_path = os.path.join(vendor_path, f"{vendor_name}{subfolder}")
-            os.makedirs(subfolder_path, exist_ok=True)
+    @staticmethod
+    def _is_filed_output(path):
+        """In a flat vendor folder, a matching sidecar distinguishes output from new input."""
+        sidecar = f"{os.path.splitext(path)[0]}.metadata.json"
+        try:
+            with open(sidecar, encoding="utf-8") as stream:
+                metadata = json.load(stream)
+        except (FileNotFoundError, ValueError):
+            return False
+        return (
+            isinstance(metadata, dict)
+            and metadata.get("original_filename") == os.path.basename(path)
+            and metadata.get("file_modified_timestamp") == datetime.fromtimestamp(os.stat(path).st_mtime).isoformat()
+        )
 
     def _get_unique_id(self, vendor_name, doc_type):
         """Get unique sequential ID for a (vendor, doc_type) pair."""
@@ -114,6 +129,7 @@ class DocumentProcessor:
         # 5. Move file
         target_path = os.path.join(target_folder, new_filename)
         target_path = resolve_filename_conflict(target_path)
+        new_filename = os.path.basename(target_path)
         shutil.move(file_path, target_path)
 
         # 6. Create metadata
