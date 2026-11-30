@@ -83,7 +83,8 @@ def test_directory_at_sidecar_path_does_not_reject_source(tmp_path, subfolders):
     assert [Path(row["original"]) for row in processor.results["successful"]] == [source]
 
 
-def test_upgrade_does_not_refile_unchanged_legacy_flat_output(tmp_path):
+@pytest.mark.parametrize("move_folder", [False, True])
+def test_upgrade_does_not_refile_unchanged_legacy_flat_output(tmp_path, move_folder):
     vendor = tmp_path / "Meridian"
     vendor.mkdir()
     (vendor / "sow.txt").write_text("Statement of Work\nFictional pump inspection.")
@@ -96,6 +97,8 @@ def test_upgrade_does_not_refile_unchanged_legacy_flat_output(tmp_path):
     sidecar.write_text(json.dumps(legacy))
     registry = tmp_path / first.cfg.REGISTRY_FILE_NAME
     saved_registry = registry.read_bytes()
+    if move_folder:
+        vendor.rename(tmp_path / "Renamed")
 
     restarted = DocumentProcessor(str(tmp_path))
     restarted.process_contracts_enhanced(create_subfolders=False)

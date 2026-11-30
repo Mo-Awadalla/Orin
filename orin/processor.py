@@ -98,11 +98,10 @@ class DocumentProcessor:
         if "content_sha256" in metadata:
             return metadata["content_sha256"] == _sha256(path)
 
-        # Legacy sidecars predate hashes. Require both saved timestamps to match at the original location.
+        # Legacy sidecars predate hashes. Use both timestamps, not the old absolute folder path.
         file_stat = os.stat(path)
         return (
-            metadata.get("metadata_location") == sidecar
-            and metadata.get("file_created_timestamp") == datetime.fromtimestamp(file_stat.st_ctime).isoformat()
+            metadata.get("file_created_timestamp") == datetime.fromtimestamp(file_stat.st_ctime).isoformat()
             and metadata.get("file_modified_timestamp") == datetime.fromtimestamp(file_stat.st_mtime).isoformat()
         )
 
