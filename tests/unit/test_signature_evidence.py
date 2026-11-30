@@ -204,6 +204,8 @@ def test_standalone_captions_bind_the_space_on_the_correct_side(layout, signed):
     'Example signature format:\nFor reference only\n/s/ Jane Smith',
     'Example signature format:\n1. Signer\n/s/ Jane Smith',
     'Example signature format:\n1. Signer\nSignature: /s/ Jane Smith',
+    'Example signature format:\n1. Signer\nName: Jane Smith\n2. Signature\n/s/ Jane Smith',
+    '3. Example signature format:\n3.1 Signer\nName: Jane Smith\n3.2 Signature\n/s/ Jane Smith',
     'Sample Certificate of Completion\nStatus: Completed\nSigner: Jane Smith\nSigned: 2025-01-02',
 ])
 def test_illustrative_signature_evidence_cannot_make_a_document_final(text):
@@ -244,7 +246,7 @@ def test_visual_example_signature_context_continues_across_pdf_pages():
 
 def test_operative_signature_after_an_example_remains_evidence():
     text = ('Example signature format:\nFor reference only\n/s/ Jane Smith\n'
-            '1. Services\nThis agreement is electronically signed by Alice Brown')
+            'End of example\n1. Services\nThis agreement is electronically signed by Alice Brown')
     status, evidence = DocumentStatusClassifier().analyze_signatures(text)
     assert status == 'final'
     assert evidence['signatures_found'] == ['This agreement is electronically signed by Alice Brown']
@@ -253,8 +255,8 @@ def test_operative_signature_after_an_example_remains_evidence():
 def test_operative_signature_on_a_later_pdf_page_survives_sample_scope():
     session = MagicMock(page_count=2)
     session.text.side_effect = [
-        'Example signature format:\nFor reference only',
-        '1. Services\nThis agreement is electronically signed by Alice Brown',
+        '3. Example signature format:\nFor reference only',
+        '4. Services\nThis agreement is electronically signed by Alice Brown',
     ]
     status, evidence = DocumentStatusClassifier().analyze_signatures('', page_session=session)
     assert status == 'final'
