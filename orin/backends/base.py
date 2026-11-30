@@ -1,6 +1,9 @@
 """Abstract base class for OCR backends."""
+
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import Optional
+
+from ..page_layout import OCRPage
 
 
 class OCRBackend(ABC):
@@ -21,6 +24,10 @@ class OCRBackend(ABC):
     def image_to_text(self, image) -> str:
         """Run OCR on a single PIL Image and return extracted text."""
         ...
+
+    def read_page(self, image) -> OCRPage:
+        """Text-only backends cannot attest to a word's position."""
+        return OCRPage(self.image_to_text(image))
 
     @abstractmethod
     def pdf_to_text(self, file_path: str, first_page: int = 1, last_page: Optional[int] = None) -> str:

@@ -59,14 +59,14 @@ By default, Compose uses the checkout directory name as the project name.
 
 ## Document processing features
 
-- **Document Classification** — auto-detects MSA, SOW, NDA, PO, Amendment, License
-- **Execution Status Detection** — deterministic regex + RF-DETR visual signature detection to distinguish executed (`_final`) from non-executed (`_supporting`) documents. The Docker build downloads the [pinned checkpoint](https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr/tree/4564bb60366fe472b83db5facf100a13b6bbaef2) and verifies its SHA-256. For local development, place the checkpoint at `models/checkpoint_best_total.pth`.
+- **Document classification.** Orin can identify an MSA, SOW, NDA, purchase order, amendment, or license. It determines document type separately from the supplier. A document can identify a supplier even if its title is unclear.
+- **Execution-status routing.** A named electronic signing event or corroborated ink in an execution field can route a file to `_final`. An unresolved detector proposal stays in `_supporting` and requires review unless other signature evidence confirms execution. Filing status does not prove legal execution.
 - **Smart Naming** — `K_VendorName_documentType_001.pdf` or `YYYYMMDD_Vendor_Original.pdf`
-- **Folder Organization** — `_final` (executed) vs `_supporting` (unsigned / draft / exhibit)
+- **Folder organization.** Imports file documents into each vendor's `_final` or `_supporting` folder. The next import skips those output folders. In flat mode, the organizer uses its metadata sidecars to recognize unchanged outputs.
 - **Date Extraction** — effective, expiration, renewal, and review dates from content
 - **Contract Lifecycle Dashboard** — surfaces overdue and upcoming expiration, renewal, review, and termination dates
 - **Full-Text Contract Search** — searches filenames, vendors, and persisted extracted document text
-- **Vendor Matching** — fuzzy match against a master vendor list
+- **Vendor matching.** Orin looks for the party the document identifies as supplying the goods, services, or rights. Filenames and folder names do not identify the supplier. If Orin cannot ground a unique supplier in the document, the vendor stays `Unknown` and the upload requires review.
 - **Pluggable OCR Backends** — Tesseract (default, local) or NVIDIA (NeMo / Triton / TAO, stub ready)
 - **Retention Category Mapping** — auto-assigns retention policies (long_term, indefinite, short_term, tied_to_parent)
 - **REST API** — upload documents, poll job status, retrieve metadata (type, vendor, execution status, dates, retention category, generated filename)
@@ -329,7 +329,7 @@ Orin/
 │   ├── extractors.py          # TextExtractor (PDF, DOCX, TXT + OCR)
 │   ├── classifiers.py         # DocumentTypeClassifier + DocumentStatusClassifier
 │   ├── dates.py               # DateExtractor
-│   ├── vendors.py             # VendorExtractor
+│   ├── vendors.py             # Supplier attribution from source party roles
 │   ├── intake.py              # DocumentIntake pipeline (stateless)
 │   ├── storage.py             # StorageBackend abstraction
 │   ├── utils.py               # File ops, naming, hashing
@@ -406,7 +406,7 @@ npm run e2e
 
 This system was productized from a script originally built for processing large volumes of legal contracts containing privileged party names, signatures, and sensitive terms. The architecture reflects lessons learned from that domain:
 
-- **Regex + visual ML, not either/or** — Document type classification is pure regex (explainable in audits). Execution status uses both regex (fast, text-based) and RF-DETR (slow but visually detects signature strokes). The regex layer flags execution language; RF-DETR confirms presence of ink signatures on the page. Every decision is traceable: regex matches are logged, RF-DETR detections include confidence scores and bounding boxes.
+- **Document identity and execution are separate decisions.** Source party roles determine the supplier regardless of document title. The local model can help classify the document type but cannot assign a supplier. Orin uses the PDF text layer when it contains the document body and uses OCR for scans. Signature analysis inspects trailing pages and a bounded number of earlier pages with execution fields. The same evidence determines routing and appears in the document detail. Orin does not verify cryptographic signatures or whether every required party executed the document.
 
 - **Local document processing.** The default OCR, classification, and signature detection run locally. Model-backed agent features are separate and can send authorized evidence to the configured endpoint.
 
@@ -416,7 +416,7 @@ This system was productized from a script originally built for processing large 
 
 - **Retention category mapping** — Auto-assigns retention policies (long_term, indefinite, short_term, tied_to_parent) to support records-management and destruction-scheduling workflows.
 
-- **Stateless intake pipeline** — `DocumentIntake` is a pure function from `(file_path, vendor_folder) → DocumentRecord`. File movement, metadata persistence, and registry updates are the caller's responsibility. This makes the core analysis logic easy to test, replay, and compose into larger workflows.
+- **Stateless intake pipeline.** `DocumentIntake.analyze(file_path, original_name=...)` returns a `DocumentRecord`. The original name can inform type and date fallbacks, not vendor identity. The caller moves files and persists metadata.
 
 ## Document Types
 
