@@ -232,22 +232,22 @@ class Evidence:
                 passages[ref] = text
         return passages
 
-    def citable_segments(self, issued: dict[str, Locator]) -> dict[str, tuple[str, ...]]:
+    def citable_sections(self, issued: dict[str, Locator]) -> dict[str, dict[str, str]]:
         if self.comparison is None:
-            return {ref: (text,) for ref, text in self.read(issued).items()}
+            return {ref: {"Document text": text} for ref, text in self.read(issued).items()}
         passages = {}
         for ref, locator in issued.items():
             start = locator["start"] - 1
             end = start + PASSAGE_SIZE
             offset = 0
-            segments = []
+            sections = {}
             for label, value, separator in _snapshot_segments(self._observed_document(locator)):
                 value_start = offset + len(label)
                 value_end = value_start + len(value)
                 if value_start < end and start < value_end:
-                    segments.append(value[max(0, start - value_start):end - value_start])
+                    sections[label.rstrip(": \n")] = value[max(0, start - value_start):end - value_start]
                 offset = value_end + len(separator)
                 if offset >= end:
                     break
-            passages[ref] = tuple(segments)
+            passages[ref] = sections
         return passages

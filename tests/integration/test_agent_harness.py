@@ -116,7 +116,7 @@ def provider(monkeypatch):
             elif goal == "Try quiet without evidence":
                 tool, args = "quiet", {}
             elif goal in (MEETING_BRIEF, HELD_MEETING_BRIEF):
-                passages = {row["ref"]: row for row in results if "text" in row}
+                passages = {row["ref"]: row for row in results if "sections" in row}
                 if not results:
                     tool, args = "search_documents", {"query": "filing decision"}
                 elif unread := next((row for row in results[0]["results"] if row["ref"] not in passages), None):
@@ -124,7 +124,7 @@ def provider(monkeypatch):
                 else:
                     citations = [{
                         "ref": ref, "quote": next(note for note in (PREVIOUS_DECISION, CURRENT_DECISION)
-                                                 if note in row["text"]),
+                                                 if note in row["sections"]["Review notes"]),
                     } for ref, row in passages.items()]
                     if goal == HELD_MEETING_BRIEF:
                         in_flight.set()
@@ -1227,11 +1227,14 @@ def test_meeting_import_does_not_start_watch_and_confirmation_dedupes_uid(agent_
     assert "Private notes" not in preview.get_data(as_text=True)
     for invalid in (
         _meeting_file(value, extra="STATUS:CANCELLED"),
+        _meeting_file(value, extra="STATUS:TENTATIVE"),
         _meeting_file(value, extra="RRULE:FREQ=WEEKLY"),
         _meeting_file(value, extra="DTSTART:20271201T120000Z"),
         _meeting_file("20271201", start_params=";VALUE=DATE"),
         _meeting_file("20271201T120000"),
         _meeting_file("20301103T013000", start_params=";TZID=America/New_York"),
+        _meeting_file("20301103T120000", start_params=";TZID=America"),
+        _meeting_file("20301103T120000", start_params=";TZID=Factory"),
         _meeting_file("20261201T120000Z", uid="x" * (64 * 1024)),
     ):
         assert _meeting_preview(client, owner, invalid).status_code in (400, 413)
@@ -1241,6 +1244,10 @@ def test_meeting_import_does_not_start_watch_and_confirmation_dedupes_uid(agent_
     assert client.post(url, headers=peer, json=definition).status_code == 400
     assert client.post(url, headers=owner, json={**definition, "confirmed": False}).status_code == 400
     assert client.post(url, headers=owner, json={**definition, "brief_mode": "none"}).status_code == 400
+    assert client.post(url, headers=owner, json={
+        **definition, "brief_mode": "none",
+        "trigger": {"kind": "weekly", "weekday": 4, "time": "09:00", "timezone": "America"},
+    }).status_code == 400
     assert client.post(url, headers=owner, json={
         **definition, "source_document_ids": [2_147_483_647],
     }).status_code == 404
@@ -1270,6 +1277,11 @@ def test_meeting_import_does_not_start_watch_and_confirmation_dedupes_uid(agent_
     replay = client.post(url, headers=owner, json=definition)
     assert replay.status_code == 200 and replay.json["id"] == watch_id
     assert client.get(url, headers=owner).json["watches"][0]["revoked_at"] is not None
+    moved = client.post(url, headers=owner, json=_meeting_definition(later.json, doc))
+    assert moved.status_code == 201 and moved.json["id"] != watch_id
+    assert client.post(url, headers=owner, json=definition).json["id"] == watch_id
+    active, = [watch for watch in client.get(url, headers=owner).json["watches"] if not watch["revoked_at"]]
+    assert active["id"] == moved.json["id"]
 
 
 def test_meeting_prepares_one_private_brief_and_replaces_it_for_material_changes(agent_app, provider):

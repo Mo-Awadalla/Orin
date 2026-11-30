@@ -32,8 +32,8 @@ class Watch(db.Model):
         db.Index("uq_watches_confirmation", "owner_id", "tenant_id", "confirmation_key", unique=True),
         db.Index(
             "uq_watches_meeting_uid", "owner_id", "tenant_id", db.text("(trigger ->> 'uid_sha256')"),
-            unique=True, postgresql_where=db.text("trigger ->> 'kind' = 'meeting'"),
-            sqlite_where=db.text("trigger ->> 'kind' = 'meeting'"),
+            unique=True, postgresql_where=db.text("trigger ->> 'kind' = 'meeting' AND revoked_at IS NULL"),
+            sqlite_where=db.text("trigger ->> 'kind' = 'meeting' AND revoked_at IS NULL"),
         ),
         db.CheckConstraint("brief_mode IN ('none', 'propose', 'standing')", name="ck_watches_brief_mode"),
         db.CheckConstraint(

@@ -518,7 +518,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
                 </dd>
               </div>
               <div><dt className="font-medium">Calendar scope</dt>
-                <dd className="mt-1">This import covers only this meeting. Calendar changes do not sync. Revoke the watch if the meeting is moved or cancelled.</dd>
+                <dd className="mt-1">Calendar changes do not sync. If the meeting is cancelled, revoke this watch. If it moves, revoke this watch, import the updated file and confirm again.</dd>
               </div>
             </> : reviewedTiming && <>
               <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(reviewedTiming.trigger)}</dd></div>

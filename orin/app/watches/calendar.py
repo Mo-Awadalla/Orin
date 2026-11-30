@@ -106,7 +106,8 @@ def _start_in_utc(params: Parameters, value: str, embedded_zones: set[str]) -> d
 
     tzid = params.get("TZID")
     if (
-        not isinstance(tzid, str) or len(tzid) > 128 or tzid in embedded_zones or tzid in {"localtime", "posixrules"}
+        not isinstance(tzid, str) or len(tzid) > 128 or tzid in embedded_zones
+        or tzid in {"Factory", "localtime", "posixrules"}
         or tzid.startswith(("posix/", "right/"))
     ):
         raise ValueError(_TIMEZONE_HELP)
@@ -114,7 +115,7 @@ def _start_in_utc(params: Parameters, value: str, embedded_zones: set[str]) -> d
         zone = ZoneInfo(tzid)
         first = start.replace(tzinfo=zone).astimezone(timezone.utc)
         second = start.replace(tzinfo=zone, fold=1).astimezone(timezone.utc)
-    except (ZoneInfoNotFoundError, ValueError, OverflowError):
+    except (ZoneInfoNotFoundError, ValueError, OverflowError, OSError):
         raise ValueError(_TIMEZONE_HELP) from None
     if first != second or first.astimezone(zone).replace(tzinfo=None) != start:
         raise ValueError("The meeting time is ambiguous or invalid in that timezone. Export the event in UTC.")
@@ -126,7 +127,7 @@ def parse_calendar_event(raw: bytes, now: datetime) -> CalendarEvent:
     method = properties["METHOD"][1].upper() if "METHOD" in properties else None
     status = properties["STATUS"][1].upper() if "STATUS" in properties else None
     if method not in {None, "PUBLISH", "REQUEST"} or status not in {None, "CONFIRMED"}:
-        raise ValueError("The .ics file must contain a confirmed meeting, not a cancellation or response.")
+        raise ValueError("Export a confirmed event. Tentative meetings, cancellations and replies are not supported.")
     uid = normalize("NFC", unescape_backslash(properties["UID"][1]).strip())
     if not uid or not uid.isprintable():
         raise ValueError("The meeting must have a valid UID.")
@@ -137,7 +138,7 @@ def parse_calendar_event(raw: bytes, now: datetime) -> CalendarEvent:
     title = unescape_backslash(properties["SUMMARY"][1]) if "SUMMARY" in properties else ""
     return {
         "uid_sha256": sha256(uid.encode("utf-8")).hexdigest(),
-        "title": " ".join(title.split()) or "Untitled meeting",
+        "title": " ".join(title.split())[:200] or "Untitled meeting",
         "starts_at": start.isoformat(),
     }
 

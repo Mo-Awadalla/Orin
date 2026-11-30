@@ -14,7 +14,7 @@ def upgrade():
     op.execute("""
         CREATE UNIQUE INDEX uq_watches_meeting_uid
         ON watches (owner_id, tenant_id, (trigger ->> 'uid_sha256'))
-        WHERE trigger ->> 'kind' = 'meeting'
+        WHERE trigger ->> 'kind' = 'meeting' AND revoked_at IS NULL
     """)
 
 
@@ -24,7 +24,8 @@ def downgrade():
         DO $$
         BEGIN
             IF EXISTS (SELECT 1 FROM watches WHERE trigger ->> 'kind' = 'meeting') THEN
-                RAISE EXCEPTION 'Cannot downgrade while meeting watches exist';
+                RAISE EXCEPTION 'Cannot downgrade while meeting watches exist'
+                    USING HINT = 'Use a compatible release or restore a pre-calendar backup.';
             END IF;
         END;
         $$

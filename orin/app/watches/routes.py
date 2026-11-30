@@ -150,6 +150,10 @@ def _invalid_meeting_draft(error):
     return jsonify({"error": error, "code": "meeting_draft_invalid"}), 400
 
 
+def _confirmed_definition(watch: Watch):
+    return watch.instruction, watch.source_document_ids, watch.trigger, watch.brief_mode, watch.report_mode
+
+
 @watches_bp.post("")
 def create_watch():
     user = current_user()
@@ -169,20 +173,20 @@ def create_watch():
     if trigger["kind"] == "meeting" and not sources_are_authorized(user.tenant_id, ids):
         return jsonify({"error": "Source document not found"}), 404
     existing = db.session.scalar(_owned_watches().where(Watch.confirmation_key == key)) if key is not None else None
-    conflict = "This confirmation is bound to a different watch definition."
-    if existing is None and trigger["kind"] == "meeting":
-        existing = db.session.scalar(_owned_watches().where(
+    if existing is not None:
+        if _confirmed_definition(existing) != definition:
+            return jsonify({"error": "This confirmation is bound to a different watch definition."}), 409
+        return jsonify({"id": existing.id}), 200
+    if trigger["kind"] == "meeting":
+        previous = db.session.scalars(_owned_watches().where(
             db.text("trigger ->> 'kind' = 'meeting'"),
             Watch.trigger["uid_sha256"].as_string() == trigger["uid_sha256"],
-        ))
-        conflict = "A different watch definition was already confirmed for this meeting."
-    if existing is not None:
-        if (
-            existing.instruction, existing.source_document_ids, existing.trigger,
-            existing.brief_mode, existing.report_mode,
-        ) != definition:
-            return jsonify({"error": conflict}), 409
-        return jsonify({"id": existing.id}), 200
+        )).all()
+        for watch in previous:
+            if _confirmed_definition(watch) == definition:
+                return jsonify({"id": watch.id}), 200
+        if any(watch.revoked_at is None for watch in previous):
+            return jsonify({"error": "Revoke the existing watch for this meeting before confirming new details."}), 409
     if trigger["kind"] != "meeting" and not sources_are_authorized(user.tenant_id, ids):
         return jsonify({"error": "Source document not found"}), 404
     now = (

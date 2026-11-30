@@ -60,9 +60,8 @@ def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
 
 def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bool) -> list[dict]:
     issued = _issued(task, evidence)
-    texts = evidence.read({
-        turn["ref"]: issued[turn["ref"]] for turn in task.turns if turn["tool"] == "read_passage"
-    })
+    read = {turn["ref"]: issued[turn["ref"]] for turn in task.turns if turn["tool"] == "read_passage"}
+    passages = evidence.citable_sections(read) if meeting else evidence.read(read)
     instructions = SYSTEM_PROMPT
     if open_items:
         instructions += (
@@ -74,7 +73,8 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bo
         )
     elif meeting:
         instructions += (
-            "In propose_private_brief, cite document claims with exact quotes from passages you read. "
+            "In propose_private_brief, copy each quote exactly from a single value in a read_passage "
+            "response's sections object. Section names and other metadata are not quotable. "
             "Distinguish what the sources say from your conclusions. "
         )
     else:
@@ -96,6 +96,7 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bo
             if meeting:
                 instructions += (
                     " Use propose_private_brief for the full replacement brief if the change matters. "
+                    "Cite at least one before reference and one after reference you read. "
                     "Otherwise use quiet after reading both versions."
                 )
         elif meeting:
@@ -116,7 +117,8 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bo
             } for locator in turn["passages"]]}
         elif name == "read_passage":
             ref = turn["ref"]
-            args, output = {"ref": ref}, {"ref": ref, "text": texts[ref]}
+            args = {"ref": ref}
+            output = {"ref": ref, "sections" if meeting else "text": passages[ref]}
             if "version" in issued[ref]:
                 output.update(evidence.describe(issued[ref]))
         else:
@@ -184,10 +186,10 @@ def _verified_citations(task: AgentTask, evidence: Evidence, citations: tuple[Ci
         locator.get("version") for locator in located.values()
     } != {"before", "after"}:
         return None
-    segments = evidence.citable_segments(located)
+    sections = evidence.citable_sections(located)
     verified = []
     for item in citations:
-        if not any(item.quote in text for text in segments.get(item.ref, ())):
+        if item.ref not in sections or not any(item.quote in text for text in sections[item.ref].values()):
             return None
         locator = located[item.ref]
         verified.append({

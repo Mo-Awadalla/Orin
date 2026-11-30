@@ -76,6 +76,11 @@ Recommended components:
 
 ## 5. Rollback
 
+Before downgrading below `0019_calendar_meeting`, check for meeting watches.
+The migration refuses to downgrade if any exist, including revoked and
+expired watches. Revocation does not remove their history. Use a compatible
+release or restore a pre-calendar backup instead of downgrading that database.
+
 Before downgrading past `0018`, revoke watches with remembered resolutions.
 Revocation clears their saved decisions, including expired ones. The
 migration refuses to drop the table while any saved decision remains.
@@ -220,17 +225,20 @@ preparing at meeting start. It does not send to attendees or edit documents.
 
 Use a file of at most 64 KiB with one timed event. Prefer a UTC export.
 An IANA timezone is supported if the local time is unambiguous and the file
-does not redefine that timezone. Recurrence rules, all-day events, floating
-times and cancelled events are not accepted. The import is not a subscription.
-Reimporting the same event does not start a second watch. Reimporting changed
-details does not move the original schedule. Revoke the original watch if it
-no longer applies.
+does not redefine that timezone. Recurrences, all-day events, floating times,
+tentative events, cancellations, and replies are not accepted. The import is
+not a subscription. Reimporting unchanged details does not start another
+watch. If the meeting moves, revoke the original watch, import the updated
+file and confirm again. Revoking a cancelled meeting stops preparation.
 
-Roll back the calendar migration only if no meeting watches have been
-confirmed. It refuses to downgrade a database with meeting watches, including
-expired or revoked ones. Older releases cannot interpret those watches.
-Use a compatible release or restore a pre-calendar backup. Downgrade does
-not silently discard watch history.
+API clients preview the event with `POST /api/v1/watches/meeting-draft`.
+Send the `.ics` file in a multipart `file` field. The response returns the
+event title, `starts_at` and an owner-bound `event_token`. To confirm, send a
+trigger with `kind: "meeting"`, `event_token` and integer `lead_minutes`,
+along with `brief_mode: "standing"` and the usual confirmed definition.
+The token expires after one hour. If a retry outlives it, check **Your watches**
+before previewing the file again. The same confirmed definition still returns
+its previous watch ID after a fresh import.
 
 For an unresolved-only weekly digest, choose **Open items only** or set
 `report_mode` to `open_items` in the watch definition. The default `summary`

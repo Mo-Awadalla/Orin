@@ -61,7 +61,7 @@ def parse_trigger(value: object) -> OnChange | Weekly:
             ):
                 try:
                     ZoneInfo(zone)
-                except (ZoneInfoNotFoundError, ValueError, UnicodeError):
+                except (ZoneInfoNotFoundError, ValueError, OSError):
                     pass
                 else:
                     return {"kind": "weekly", "weekday": weekday, "time": clock, "timezone": zone}
