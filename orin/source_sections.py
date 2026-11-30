@@ -8,19 +8,16 @@ _CUE = re.compile(
     r"^(?:for reference only|for illustrative purposes only|illustrative purposes only)\s*[:.]?$",
     re.I,
 )
+
 class IllustrativeContext(NamedTuple):
     active: bool = False
-    has_content: bool = False
+    heading: tuple[int, ...] = ()
 
 
-_NUMBERED_HEADING = re.compile(r"^(?P<number>\d+(?:\.\d+)*[.)])\s+(?P<title>.+)$")
-_NESTED_EXAMPLE_HEADING = re.compile(
-    r"^(?:signers?|parties|signatures?|suppliers?|customers?|buyers?|sellers?|vendors?|clients?)\b",
-    re.I,
-)
-_BOUNDARY = re.compile(
-    r"^(?:(?:article|section|schedule|exhibit|appendix|annex)\s+[A-Z0-9]+\b|"
-    r"end of (?:the )?(?:example|sample|specimen)\b)", re.I,
+_NUMBERED_HEADING = re.compile(r"^(?P<number>\d+(?:\.\d+)*)(?:[.)])?\s+(?P<title>\D.+)$")
+_END = re.compile(
+    r"^(?:end of (?:the )?(?:example|sample|specimen|illustration)\b|"
+    r"(?:actual|operative) (?:agreement|contract|party details|parties|execution|signatures?)\b)", re.I,
 )
 
 
@@ -28,7 +25,7 @@ def _ranges_and_state(text: str, context: IllustrativeContext):
     lines = list(re.finditer(r"[^\r\n]*(?:\r?\n|$)", text))
     ranges = []
     active = context.active
-    has_content = context.has_content
+    heading = context.heading
     start = 0
     end = 0
     for match in lines:
@@ -36,24 +33,22 @@ def _ranges_and_state(text: str, context: IllustrativeContext):
         if not line:
             continue
         numbered = _NUMBERED_HEADING.match(line)
-        nested = numbered and _NESTED_EXAMPLE_HEADING.match(numbered["title"])
-        boundary = bool(_BOUNDARY.match(line)) or (
-            numbered is not None and (has_content or not nested)
-        )
-        if active and boundary:
-            ranges.append((start, match.start()))
+        number = tuple(map(int, numbered["number"].split("."))) if numbered else ()
+        title = numbered["title"] if numbered else line
+        cue = _CUE.match(title)
+        peer = heading and number and len(number) <= len(heading) and number > heading
+        if active and (_END.match(title) or peer):
+            if match.start() > start:
+                ranges.append((start, match.start()))
             active = False
-            has_content = False
-        if not active and _CUE.match(line):
-            start, active = match.start(), True
-            has_content = False
+            heading = ()
+        if not active and cue:
+            start, active, heading = match.start(), True, number
         if active:
             end = match.end()
-            if not _CUE.match(line) and not nested:
-                has_content = True
     if active:
         ranges.append((start, end))
-    return tuple(ranges), IllustrativeContext(active, has_content)
+    return tuple(ranges), IllustrativeContext(active, heading)
 
 
 def illustrative_ranges(
@@ -68,8 +63,6 @@ def illustrative_state(
 ) -> IllustrativeContext:
     """Return the sample-section state at the end of this source text."""
     return _ranges_and_state(text, context)[1]
-
-
 
 
 def operative_text(text: str) -> str:

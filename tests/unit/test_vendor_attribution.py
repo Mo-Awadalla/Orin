@@ -266,6 +266,7 @@ def test_address_preamble_never_attaches_a_role_across_two_entities():
 @pytest.mark.parametrize('text', [
     'Example of party details:\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
     'Example of party details:\n1. Parties\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
+    'Example of party details:\n1. Parties\nCustomer: Example Client Inc.\n2. Supplier\nSupplier: Example Holdings LLC',
 ])
 def test_example_party_details_do_not_ground_a_supplier(text):
     result = attribute_vendor(text)
@@ -274,7 +275,7 @@ def test_example_party_details_do_not_ground_a_supplier(text):
 def test_real_party_roles_remain_grounded_after_example_details():
     result = attribute_vendor(
         'Example of party details:\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.\n'
-        '1. Parties\nSupplier: Alder Quay LLC\nCustomer: Pine Ridge Inc.'
+        'Operative parties\nSupplier: Alder Quay LLC\nCustomer: Pine Ridge Inc.'
     )
     assert (result.state, result.vendor) == (Evidence.GROUNDED, 'Alder Quay LLC')
 
@@ -284,7 +285,7 @@ def test_operative_role_columns_do_not_bind_to_the_sample_columns_above():
         (0.08, ((0.10, "Example of party details:"),)),
         (0.12, ((0.10, "Supplier"), (0.55, "Customer"))),
         (0.14, ((0.10, "Example Holdings LLC"), (0.55, "Example Client Inc."))),
-        (0.25, ((0.10, "1. Parties"),)),
+        (0.25, ((0.10, "Operative parties"),)),
         (0.28, ((0.10, "Supplier"), (0.55, "Customer"))),
         (0.30, ((0.10, "Alder Quay LLC"), (0.55, "Pine Ridge Inc."))),
     ]
