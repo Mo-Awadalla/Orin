@@ -73,6 +73,13 @@ def sources_are_authorized(tenant_id: int, document_ids: list[int]) -> bool:
     return list(rows) == document_ids
 
 
+def lock_source_access_revisions(tenant_id: int, document_ids: list[int]) -> dict[str, int] | None:
+    rows = db.session.execute(_selected(tenant_id, document_ids, Document.watch_access_revision)).all()
+    if [document_id for document_id, _ in rows] != document_ids:
+        return None
+    return {str(document_id): revision for document_id, revision in rows}
+
+
 def snapshot_versions(snapshot: Snapshot) -> dict[str, str]:
     # The "watch:" prefix prevents an orphaned watch task from using direct evidence.
     return {

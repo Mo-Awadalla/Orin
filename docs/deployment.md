@@ -81,6 +81,9 @@ The migration refuses to downgrade if any exist, including revoked and
 expired watches. Revocation does not remove their history. Use a compatible
 release or restore a pre-calendar backup instead of downgrading that database.
 
+`0020_matter_handoffs` refuses to downgrade once a matter exists. Keep a
+compatible release or restore a backup from before matter setup.
+
 Before downgrading past `0018`, revoke watches with remembered resolutions.
 Revocation clears their saved decisions, including expired ones. The
 migration refuses to drop the table while any saved decision remains.
@@ -295,6 +298,28 @@ admitted to a model request.
 When a check finds that the owner or a selected source lost access, Orin clears
 linked reports and questions. A document's tenant transfer changes its access
 revision, so restoring it to the original tenant does not bring back old content.
+
+### Share one watch result inside Orin
+
+A tenant admin defines a matter and grants access separately from sharing.
+Matter access does not change who can open documents in the tenant library.
+No role, meeting attendee, or existing library access counts as a matter grant.
+
+1. With an active tenant admin's bearer token, send `POST /api/v1/matters`
+   with `name` and `source_document_ids`. Include all documents that may
+   contribute to the shared watch result, not just its citations.
+2. For each person who needs access, send `POST /api/v1/matters/<id>/grants`
+   with `user_id` and an `Idempotency-Key` containing a UUID. Retain the key
+   for retries. Give the watch owner and intended recipient separate grants.
+3. In the watch history, open the current report, choose the matter and one
+   eligible recipient, then confirm. The recipient sees the confirmed text
+   and citations under **Handoffs**, not the watch, its questions, or later
+   results. Nothing is sent outside Orin.
+4. Revoke a receipt in **Handoffs** to stop future access. To remove someone's
+   matter access, send `POST /api/v1/matters/<id>/grants/<grant_id>/revoke`.
+   Regranting access and replaying a confirmation do not reopen a receipt.
+   Edits to the supporting evidence also make the shared report unavailable.
+   These actions cannot recall text someone already viewed.
 
 ## 7. Run the headless agent
 

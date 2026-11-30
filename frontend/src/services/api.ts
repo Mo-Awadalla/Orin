@@ -485,6 +485,11 @@ export interface WatchCitation {
   version?: "before" | "after";
 }
 
+export interface CitedResult {
+  text: string;
+  citations: Omit<WatchCitation, "ref">[];
+}
+
 export type WatchQuestion = { id: string; text: string } & (
   | { kind?: undefined }
   | { kind: "item_status"; citation: WatchCitation }
@@ -502,6 +507,7 @@ export interface WatchRun {
   scheduled_for: string;
   outcome: string;
   report: string | null;
+  result: CitedResult | null;
   citations: WatchCitation[];
   task_id: string | null;
   state: "queued" | "running" | "waiting" | "completed" | "blocked" | "failed" | null;
@@ -550,5 +556,71 @@ export async function approvePrivateBrief(token: string, taskId: string): Promis
     method: "POST",
     headers: authHeaders(token),
   });
+  if (!response.ok) await handleResponse(response);
+}
+
+interface HandoffPerson {
+  id: number;
+  name: string;
+  email: string;
+}
+
+export interface HandoffMatter {
+  id: number;
+  name: string;
+  recipients: HandoffPerson[];
+}
+
+export interface HandoffReceipt {
+  id: number;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface HandoffInbox {
+  sent: HandoffReceipt[];
+  received: HandoffReceipt[];
+}
+
+export interface HandoffDetail {
+  id: number;
+  matter_name: string;
+  sender: HandoffPerson;
+  recipient: HandoffPerson;
+  created_at: string;
+  result: CitedResult;
+}
+
+export async function listHandoffOptions(token: string, runId: number, signal: AbortSignal): Promise<{ matters: HandoffMatter[] }> {
+  const response = await fetch(`${BASE_URL}/handoffs/options?run_id=${runId}`, { headers: authHeaders(token), signal });
+  return handleResponse(response);
+}
+
+export async function createHandoff(token: string, runId: number, matterId: number, recipientId: number): Promise<{ id: number }> {
+  const response = await fetch(`${BASE_URL}/handoffs`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ run_id: runId, matter_id: matterId, recipient_id: recipientId, confirmed: true }),
+  });
+  return handleResponse(response);
+}
+
+export function isHandoffUnavailable(error: unknown): boolean {
+  return error instanceof ApiError
+    && (error.status === 401 || error.status === 403 || error.status === 404 || error.status === 409);
+}
+
+export async function listHandoffs(token: string, signal: AbortSignal): Promise<HandoffInbox> {
+  const response = await fetch(`${BASE_URL}/handoffs`, { headers: authHeaders(token), signal });
+  return handleResponse(response);
+}
+
+export async function getHandoff(token: string, id: number, signal: AbortSignal): Promise<HandoffDetail> {
+  const response = await fetch(`${BASE_URL}/handoffs/${id}`, { headers: authHeaders(token), signal });
+  return handleResponse(response);
+}
+
+export async function revokeHandoff(token: string, id: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/handoffs/${id}/revoke`, { method: "POST", headers: authHeaders(token) });
   if (!response.ok) await handleResponse(response);
 }

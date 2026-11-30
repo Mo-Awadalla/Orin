@@ -11,6 +11,7 @@ import {
   UserIcon,
   GroupIcon,
   TimeIcon,
+  PaperPlaneIcon,
 } from "../icons";
 import { useSidebar } from "../context/SidebarContext";
 import { useAuth } from "../auth/AuthContext";
@@ -49,6 +50,11 @@ const navItems: NavItem[] = [
     name: "Watches",
     path: "/watches",
   },
+  {
+    icon: <PaperPlaneIcon />,
+    name: "Handoffs",
+    path: "/handoffs",
+  },
 ];
 
 const AppSidebar: React.FC = () => {
@@ -58,7 +64,7 @@ const AppSidebar: React.FC = () => {
   const role = user?.role;
   const visibleNavItems = useMemo<NavItem[]>(() => {
     const roleItems = navItems.filter(({ path }) => {
-      if (path === "/watches") return role !== undefined;
+      if (path === "/watches" || path === "/handoffs") return role !== undefined;
       return role !== "user" || path !== "/documents/review-queue";
     });
     return role === "admin"

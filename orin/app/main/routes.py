@@ -35,6 +35,7 @@ def index():
 @main_bp.route("/documents")
 @main_bp.route("/documents/<int:doc_id>")
 @main_bp.route("/watches")
+@main_bp.route("/handoffs")
 def spa_routes(**kwargs):
     return _serve_spa()
 

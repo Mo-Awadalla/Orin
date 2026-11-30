@@ -1857,3 +1857,221 @@ def test_auto_created_postgres_installs_watch_revision_trigger(monkeypatch):
         with engine.begin() as connection:
             connection.execute(DropSchema(schema, cascade=True))
         engine.dispose()
+
+
+@pytest.fixture
+def completed_handoff_report(agent_app, provider):
+    from sqlalchemy import select
+
+    from orin.app.agent.provider import Provider
+    from orin.app.agent.worker import work_one
+    from orin.app.watches.models import Watch
+    from orin.app.watches.worker import _work_once
+
+    client, owner, peer, document_id, other_document_id = agent_app
+    watches = "/api/v1/watches"
+    with client.application.app_context(), db.session.begin():
+        peer_id = db.session.scalar(select(User.id).where(User.email == "peer@example.test"))
+        owner_id = db.session.scalar(select(User.id).where(User.email == "owner@example.test"))
+        db.session.get(Document, document_id).review_notes = ""
+        other = db.session.get(Document, other_document_id)
+        other.status, other.scan_status = DocumentStatus.COMPLETED, ScanStatus.CLEAN
+        other.extracted_text = "This other authorized source contributes context without adding factual conclusions."
+    definition = {
+        "instruction": "Prepare a private report from these files.", "confirmed": True,
+        "source_document_ids": [document_id, other_document_id],
+        "trigger": {"kind": "weekly", "weekday": 0, "time": "09:00", "timezone": "UTC"},
+    }
+    created = client.post(watches, headers=owner, json=definition)
+    assert created.status_code == 201, created.json
+    watch_id = created.json["id"]
+    with client.application.app_context(), db.session.begin():
+        db.session.get(Watch, watch_id).next_due_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with client.application.app_context():
+        assert _work_once()
+        assert work_one(Provider.from_environment())
+    run, = client.get(f"{watches}/{watch_id}/runs", headers=owner).json["runs"]
+    assert run["outcome"] == "report" and run["report"] == PASSAGE
+    assert [citation["document_id"] for citation in run["citations"]] == [document_id]
+    return client, owner, peer, owner_id, peer_id, definition["source_document_ids"], watch_id, run
+
+
+def _create_matter(client, admin, name, document_ids):
+    response = client.post("/api/v1/matters", headers=admin, json={"name": name, "source_document_ids": document_ids})
+    assert response.status_code == 201, response.json
+    return response.json["id"]
+
+
+def _grant_matter(client, admin, matter_id, user_id, *, key=None, expected=201):
+    headers = {**admin, "Idempotency-Key": key or str(uuid4())}
+    response = client.post(f"/api/v1/matters/{matter_id}/grants", headers=headers, json={"user_id": user_id})
+    assert response.status_code == expected, response.json
+    return response.json["id"]
+
+
+def test_handoff_requires_independent_matter_access_and_delivers_exact_report_once(completed_handoff_report):
+    client, owner, peer, owner_id, peer_id, documents, watch_id, run = completed_handoff_report
+    handoffs = "/api/v1/handoffs"
+    assert client.get(handoffs, headers={"X-API-Key": "synthetic-agent-test-shared-key"}).status_code == 401
+    assert client.get(handoffs, query_string={"api_key": owner["Authorization"].split()[1]}).status_code == 401
+    options = f"{handoffs}/options?run_id={run['id']}"
+    assert client.get(f"/api/v1/documents/{documents[0]}", headers=peer).status_code == 200
+    assert client.get(f"/api/v1/watches/{watch_id}/runs", headers=peer).status_code == 404
+    assert client.get(options, headers=peer).status_code == 404
+    assert client.get(handoffs, headers=peer).json["received"] == []
+
+    subset = _create_matter(client, owner, "Only the first document", documents[:1])
+    for user_id in (owner_id, peer_id):
+        _grant_matter(client, owner, subset, user_id)
+    request = {"run_id": run["id"], "recipient_id": peer_id, "matter_id": subset, "confirmed": True}
+    assert client.get(options, headers=owner).json == {"matters": []}
+    assert client.post(handoffs, headers=owner, json=request).status_code == 404
+
+    scope = _create_matter(client, owner, "Entire filing matter", documents)
+    assert client.post(f"/api/v1/matters/{scope}/grants", headers={
+        **peer, "Idempotency-Key": str(uuid4()),
+    }, json={"user_id": peer_id}).status_code == 403
+    _grant_matter(client, owner, scope, owner_id)
+    assert client.get(options, headers=owner).json == {"matters": []}
+    assert client.post(handoffs, headers=owner, json={**request, "matter_id": scope}).status_code == 404
+    _grant_matter(client, owner, scope, peer_id)
+    eligible, = client.get(options, headers=owner).json["matters"]
+    assert eligible["id"] == scope and [item["id"] for item in eligible["recipients"]] == [peer_id]
+
+    request["matter_id"] = scope
+    assert client.post(handoffs, headers=owner, json={**request, "confirmed": False}).status_code == 400
+    assert client.post(handoffs, headers=peer, json=request).status_code == 404
+    barrier = threading.Barrier(2)
+
+    def send(_):
+        barrier.wait(timeout=3)
+        return client.application.test_client().post(handoffs, headers=owner, json=request)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(send, range(2))
+    assert sorted((first.status_code, second.status_code)) == [200, 201]
+    receipt_id = first.json["id"]
+    assert second.json["id"] == receipt_id
+    assert [item["id"] for item in client.get(handoffs, headers=peer).json["received"]] == [receipt_id]
+    receipt_url = f"{handoffs}/{receipt_id}"
+    opened = client.get(receipt_url, headers=peer)
+    assert opened.status_code == 200, opened.json
+    assert opened.json["result"]["text"] == run["report"]
+    assert [citation["quote"] for citation in opened.json["result"]["citations"]] == [PASSAGE]
+    assert run["task_id"] not in opened.get_data(as_text=True)
+    assert client.get(f"{TASKS}/{run['task_id']}", headers=peer).status_code == 404
+    assert client.post(receipt_url + "/revoke", headers=peer).status_code == 404
+    assert client.post(receipt_url + "/revoke", headers=owner).status_code == 204
+    assert client.get(receipt_url, headers=peer).status_code == 404
+    replay = client.post(handoffs, headers=owner, json=request)
+    assert replay.status_code == 200 and replay.json["id"] == receipt_id
+    sent, = client.get(handoffs, headers=owner).json["sent"]
+    assert sent["id"] == receipt_id and sent["revoked_at"] is not None
+
+
+@pytest.mark.parametrize("loss", [
+    "grant_revoked", "recipient_deactivated", "recipient_transferred",
+    "source_edited", "source_transferred", "watch_revoked",
+])
+def test_handoff_stays_unavailable_when_access_or_evidence_is_restored(completed_handoff_report, loss):
+    client, owner, peer, owner_id, peer_id, documents, watch_id, run = completed_handoff_report
+    scope = _create_matter(client, owner, "Quarterly filing", documents)
+    _grant_matter(client, owner, scope, owner_id)
+    grant_key = str(uuid4())
+    initial = _grant_matter(client, owner, scope, peer_id, key=grant_key)
+    handoffs = "/api/v1/handoffs"
+    definition = {"run_id": run["id"], "recipient_id": peer_id, "matter_id": scope, "confirmed": True}
+    sent = client.post(handoffs, headers=owner, json=definition)
+    assert sent.status_code == 201, sent.json
+    receipt_id = sent.json["id"]
+    receipt_url = f"{handoffs}/{receipt_id}"
+
+    if loss == "grant_revoked":
+        duplicate_key = str(uuid4())
+        assert _grant_matter(client, owner, scope, peer_id, key=duplicate_key, expected=200) == initial
+        revoke = f"/api/v1/matters/{scope}/grants/{initial}/revoke"
+        assert client.post(revoke, headers=owner).status_code == 204
+        assert _grant_matter(client, owner, scope, peer_id, key=grant_key, expected=200) == initial
+        assert _grant_matter(client, owner, scope, peer_id, key=duplicate_key, expected=200) == initial
+        assert _grant_matter(client, owner, scope, peer_id) != initial
+        assert client.post(revoke, headers=owner).status_code == 204
+    elif loss == "recipient_deactivated":
+        for active in (False, True):
+            with client.application.app_context(), db.session.begin():
+                db.session.get(User, peer_id).is_active = active
+        assert _grant_matter(client, owner, scope, peer_id) != initial
+    elif loss == "recipient_transferred":
+        with client.application.app_context(), db.session.begin():
+            recipient = db.session.get(User, peer_id)
+            original_tenant = recipient.tenant_id
+            other = Tenant(name="Fictional other tenant", slug="fictional-other-tenant")
+            db.session.add(other)
+            db.session.flush()
+            recipient.tenant_id = other.id
+        assert client.get(receipt_url, headers=peer).status_code == 404
+        with client.application.app_context(), db.session.begin():
+            db.session.get(User, peer_id).tenant_id = original_tenant
+        assert _grant_matter(client, owner, scope, peer_id) != initial
+    elif loss == "source_edited":
+        for notes in ("A revised fictional status.", None):
+            assert client.patch(f"/api/v1/documents/{documents[0]}", headers=owner, json={
+                "review_notes": notes,
+            }).status_code == 200
+    elif loss == "watch_revoked":
+        assert client.post(f"/api/v1/watches/{watch_id}/revoke", headers=owner).status_code == 204
+    else:
+        with client.application.app_context(), db.session.begin():
+            document = db.session.get(Document, documents[-1])
+            original_tenant = document.tenant_id
+            other = Tenant(name="Fictional other tenant", slug="fictional-other-tenant")
+            db.session.add(other)
+            db.session.flush()
+            document.tenant_id = other.id
+        with client.application.app_context(), db.session.begin():
+            db.session.get(Document, documents[-1]).tenant_id = original_tenant
+
+    assert client.get(receipt_url, headers=peer).status_code == 404
+    replay = client.post(handoffs, headers=owner, json=definition)
+    assert replay.status_code == 200 and replay.json["id"] == receipt_id
+    assert client.get(receipt_url, headers=peer).status_code == 404
+
+
+def test_handoff_open_loses_to_a_committed_matter_revocation(completed_handoff_report):
+    from sqlalchemy import func, select, text
+
+    from orin.app.matters.models import Matter, MatterGrant
+
+    client, owner, peer, owner_id, peer_id, documents, _, run = completed_handoff_report
+    scope = _create_matter(client, owner, "Contested review", documents)
+    _grant_matter(client, owner, scope, owner_id)
+    grant_id = _grant_matter(client, owner, scope, peer_id)
+    shared = client.post("/api/v1/handoffs", headers=owner, json={
+        "run_id": run["id"], "matter_id": scope, "recipient_id": peer_id, "confirmed": True,
+    })
+    assert shared.status_code == 201, shared.json
+    receipt_url = f"/api/v1/handoffs/{shared.json['id']}"
+
+    def open_receipt():
+        return client.application.test_client().get(receipt_url, headers=peer)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with client.application.app_context(), db.session.begin():
+            db.session.scalar(select(Matter.id).where(Matter.id == scope).with_for_update())
+            blocker_pid = db.session.scalar(select(func.pg_backend_pid()))
+            future = pool.submit(open_receipt)
+            deadline = time.monotonic() + 3
+            with db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+                while time.monotonic() < deadline and not future.done():
+                    if connection.scalar(text("""
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE :blocker = ANY(pg_blocking_pids(pid)))
+                    """), {"blocker": blocker_pid}):
+                        break
+                    time.sleep(0.01)
+                else:
+                    pytest.fail("Recipient read did not wait for the matter authorization change")
+            db.session.execute(update(MatterGrant).where(MatterGrant.id == grant_id).values(
+                revoked_at=func.clock_timestamp(),
+            ))
+        response = future.result(timeout=3)
+    assert response.status_code == 404 and PASSAGE not in response.get_data(as_text=True)

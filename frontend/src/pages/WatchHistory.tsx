@@ -4,6 +4,7 @@ import Button from "../components/ui/button/Button";
 import {
   ApiError, listWatchRuns, type BriefAction, type BriefMode, type RememberedResolution, type WatchQuestion, type WatchReportMode, type WatchRun,
 } from "../services/api";
+import ShareResult from "./ShareResult";
 
 const metadata = "text-sm text-gray-600 dark:text-gray-400";
 const supersededWarning = "Superseded by newer evidence. Do not rely on this as current.";
@@ -58,6 +59,14 @@ function RunEvidence({ run, citedOnly = false }: { run: WatchRun; citedOnly?: bo
       </li>)}
     </ul>}
   </>;
+}
+
+function ShareRun({ token, run }: { token: string; run: WatchRun }) {
+  const { brief_action: action, result } = run;
+  if (run.state !== "completed" || run.outcome !== "report" || run.superseded
+    || (action && (action.state !== "applied" || !action.current))
+    || !result?.text || !result.citations.length) return null;
+  return <ShareResult token={token} runId={run.id} result={result} />;
 }
 
 function BriefReceipt({ action }: { action: BriefAction }) {
@@ -165,7 +174,10 @@ export default function WatchHistory({
           <BriefReceipt action={latestAction} />
           {latestBrief.superseded && <p className={metadata}>{supersededWarning}</p>}
           {latestAction.current && latestAction.state === "applied" && latestBrief.report
-            ? <RunEvidence run={latestBrief} />
+            ? <>
+              <RunEvidence run={latestBrief} />
+              <ShareRun key={latestBrief.id} token={token} run={latestBrief} />
+            </>
             : <p className={metadata}>The latest applied revision is unavailable. No older revision is shown as current.</p>}
         </> : <p className={metadata}>No replacement has been applied to this watch’s private working brief yet.</p>}
       </div>}
@@ -219,6 +231,7 @@ export default function WatchHistory({
               {run.superseded && <p className={metadata}>{supersededWarning}</p>}
               {action?.state === "stale" && <p className={metadata}>This proposal can no longer be applied.</p>}
               {action?.state !== "unavailable" && !action?.current && <RunEvidence run={run} citedOnly={reportMode === "open_items"} />}
+              {!action?.current && <ShareRun token={token} run={run} />}
               {action?.state === "pending" && briefMode === "propose" && !run.superseded && task && run.report && run.citations.length > 0 && <>
                 <p className={metadata}>Apply this exact replacement to your private working brief for this watch only. Future proposals still need your approval.</p>
                 <Button size="sm" disabled={applying} onClick={() => {

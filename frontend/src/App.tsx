@@ -8,6 +8,7 @@ import DocumentsList from "./pages/Documents/DocumentsList";
 import DocumentDetail from "./pages/Documents/DocumentDetail";
 import ReviewQueue from "./pages/Documents/ReviewQueue";
 import Watches from "./pages/Watches";
+import Handoffs from "./pages/Handoffs";
 import TenantSettings from "./pages/Admin/TenantSettings";
 import Users from "./pages/Admin/Users";
 import Login from "./pages/Auth/Login";
@@ -30,6 +31,7 @@ export default function App() {
               <Route path="/documents/review-queue" element={<ReviewQueue />} />
               <Route path="/documents/:id" element={<DocumentDetail />} />
               <Route path="/watches" element={<Watches />} />
+              <Route path="/handoffs" element={<Handoffs />} />
               <Route path="/admin/tenant" element={<TenantSettings />} />
               <Route path="/admin/users" element={<Users />} />
             </Route>
