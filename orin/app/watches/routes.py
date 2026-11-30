@@ -123,7 +123,9 @@ def list_watches():
         "last_checked_at": watch.last_checked_at.isoformat() if watch.last_checked_at else None,
         "last_full_coverage_at": watch.last_full_coverage_at.isoformat() if watch.last_full_coverage_at else None,
         "coverage": watch.coverage,
-        "last_outcome": watch.last_outcome,
+        "last_outcome": (
+            Outcome.INCOMPLETE if watch.coverage == {"kind": "access_unavailable"} else watch.last_outcome
+        ),
     } for watch in watches]})
 
 

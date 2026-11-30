@@ -83,9 +83,8 @@ def lock_watch_tasks(watch_id: int) -> dict[str, AgentTask]:
 def scrub_watch(watch: Watch, tasks: dict[str, AgentTask] | None = None) -> None:
     from ..watches.models import Outcome, WatchRun
 
-    watch.coverage = {"kind": "access_unavailable"}
+    watch.coverage = None
     watch.last_full_coverage_at = None
-    watch.last_outcome = Outcome.INCOMPLETE
 
     has_history = db.session.scalar(select(WatchRun.id).where(
         WatchRun.watch_id == watch.id,
@@ -115,15 +114,19 @@ def reconcile_watch_access(
 ) -> bool:
     if sources is None:
         scrub_watch(watch, tasks)
+        watch.coverage = {"kind": "access_unavailable"}
         return False
     if watch.source_access_revisions != sources.access_revisions:
+        had_access = watch.source_access_revisions is not None
         scrub_watch(watch, tasks)
+        if had_access:
+            watch.coverage = {"kind": "access_unavailable"}
         watch.source_access_revisions = sources.access_revisions
     return True
 
 
 def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
-    from ..watches.models import Watch, WatchRun
+    from ..watches.models import Outcome, Watch, WatchRun
     from ..watches.schedule import FAILURE_DELAY, next_due
 
     watches = db.session.scalars(
@@ -136,6 +139,8 @@ def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
         scrub_watch(watch)
         watch.weekly_retry_slot = None
         watch.last_checked_at = now
+        watch.last_outcome = Outcome.INCOMPLETE
+        watch.coverage = {"kind": "access_unavailable"}
         watch.next_due_at = now + FAILURE_DELAY if watch.trigger["kind"] == "on_change" else next_due(
             watch.trigger, now,
         )
