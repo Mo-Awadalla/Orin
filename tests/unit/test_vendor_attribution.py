@@ -263,12 +263,13 @@ def test_address_preamble_never_attaches_a_role_across_two_entities():
     assert attribute_vendor(text).vendor is None
 
 
-def test_example_party_details_do_not_ground_a_supplier():
-    result = attribute_vendor(
-        'Example of party details:\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.'
-    )
+@pytest.mark.parametrize('text', [
+    'Example of party details:\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
+    'Example of party details:\n1. Parties\nSupplier: Example Holdings LLC\nCustomer: Example Client Inc.',
+])
+def test_example_party_details_do_not_ground_a_supplier(text):
+    result = attribute_vendor(text)
     assert (result.state, result.vendor) == (Evidence.NONE, None)
-
 
 def test_real_party_roles_remain_grounded_after_example_details():
     result = attribute_vendor(

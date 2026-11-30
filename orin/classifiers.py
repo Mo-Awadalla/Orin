@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 from .config import Config
 from .extractors import PDFPageSession, TextExtractor, UnreadablePDF
 from .signature_evidence import ExecutionPage, electronic_signatures, has_execution_fields
+from .source_sections import IllustrativeContext, illustrative_state
 
 
 class DocumentTypeClassifier:
@@ -101,17 +102,21 @@ class DocumentStatusClassifier:
         status, _analysis = self.analyze_signatures(text_content, file_path=file_path)
         return status
 
-    def _detect_visual(self, pages, numbers):
+    def _detect_visual(self, pages, numbers, illustrative_contexts=None):
         rendered = [(n, image) for n in numbers if (image := pages.render(n)) is not None]
         if not rendered:
             return [], []
         proposals = self.signature_detector.detect([image for _, image in rendered])
         findings = []
         fields = {}
+        contexts = illustrative_contexts or {}
         for proposal in proposals:
             number, image = rendered[proposal["page"]]
             if number not in fields:
-                fields[number] = ExecutionPage(image, pages.layout_words(number))
+                fields[number] = ExecutionPage(
+                    image, pages.layout_words(number),
+                    illustrative_context=contexts.get(number, False),
+                )
             disposition, reason = fields[number].assess(proposal["bbox"])
             if disposition == "confirmed" and proposal["confidence"] < Config.get().RFDETR_HIGH_CONFIDENCE_THRESHOLD:
                 disposition, reason = "unresolved", "below_auto_filing_confidence"
@@ -147,24 +152,28 @@ class DocumentStatusClassifier:
             signed = electronic_signatures(content or "")
         else:
             first = max(1, pages.page_count - cfg.SIGNATURE_PAGES + 1)
+            page_text = {}
             earlier_fields = []
             for n in range(1, first):
-                # Front pages already serve identity extraction. For deeper schedules,
-                # discover signing fields from the native layer without rasterising.
                 text = pages.text(n) if n <= cfg.SMALL_LM_INITIAL_PAGES else pages.native_body_text(n)
-                events = electronic_signatures(text)
-                signed.extend(events)
-                if not events and has_execution_fields(text):
+                page_text[n] = text
+                if not electronic_signatures(text) and has_execution_fields(text):
                     earlier_fields.append(n)
                 elif not text.strip():
                     unsearched += 1
+            for n in range(first, pages.page_count + 1):
+                page_text[n] = pages.text(n)
+            signed = electronic_signatures("\n".join(page_text[n] for n in sorted(page_text)))
             unsearched += max(0, len(earlier_fields) - cfg.SIGNATURE_PAGES)
             numbers = earlier_fields[:cfg.SIGNATURE_PAGES] + list(range(first, pages.page_count + 1))
+            context = IllustrativeContext()
+            contexts = {}
+            for n, text in sorted(page_text.items()):
+                contexts[n] = context
+                context = illustrative_state(text, context)
             if self.signature_detector:
-                findings, inspected = self._detect_visual(pages, numbers)
+                findings, inspected = self._detect_visual(pages, numbers, contexts)
             unsearched += len(numbers) - len(inspected)
-            for n in range(first, pages.page_count + 1):
-                signed.extend(electronic_signatures(pages.text(n)))
 
         visual = [d for state, _, d in findings if state == "confirmed"]
         unresolved = [{**d, "reason": reason} for state, reason, d in findings if state == "unresolved"]

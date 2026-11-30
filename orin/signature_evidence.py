@@ -6,7 +6,7 @@ from statistics import median
 from PIL import Image, ImageDraw, ImageOps
 
 from .page_layout import PageWord
-from .source_sections import illustrative_ranges, operative_text
+from .source_sections import IllustrativeContext, illustrative_ranges, operative_text
 
 _MARKER = re.compile(
     r"^(?:(?:by|(?:authorized |electronic )?signature|signed by)\s*:?\s*)?/+\s*s\s*/+\s*(.*)$", re.I,
@@ -244,7 +244,10 @@ def _consecutive(indices):
 class ExecutionPage:
     """Signing slots belong to the page, not to the detector that proposes ink."""
 
-    def __init__(self, image, words: tuple[PageWord, ...]):
+    def __init__(
+        self, image, words: tuple[PageWord, ...],
+        *, illustrative_context: IllustrativeContext = IllustrativeContext(),
+    ):
         if 'A' in image.getbands() or 'transparency' in image.info:
             rgba = image.convert('RGBA')
             image = Image.composite(rgba.convert('L'), Image.new('L', image.size, 255), rgba.getchannel('A'))
@@ -263,7 +266,7 @@ class ExecutionPage:
         for row in self.rows:
             offsets.append((offset, offset + len(row.text)))
             offset += len(row.text) + 1
-        ranges = illustrative_ranges(row_text)
+        ranges = illustrative_ranges(row_text, illustrative_context)
         self.illustrative_rows = {
             i for i, (start, end) in enumerate(offsets)
             if any(start < stop and end > begin for begin, stop in ranges)
