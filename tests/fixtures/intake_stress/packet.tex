@@ -1,0 +1,164 @@
+\documentclass[11pt]{article}
+\usepackage[letterpaper,margin=0.82in,headheight=16pt,footskip=28pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{fancyhdr}
+\usepackage{enumitem}
+\usepackage{tabularx}
+\makeatletter
+\@ifundefined{ifSigned}{\newif\ifSigned\Signedtrue}{}
+\makeatother
+\providecommand{\SignatureAsset}{sources/lincoln_signature.png}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textsf{NORTHSTAR / CONTRACTS OPERATIONS}}
+\fancyhead[R]{\small\textsf{RECORD \PacketRecord}}
+\fancyfoot[L]{\small\textsf{TRAINING ONLY / FICTIONAL PARTIES / NOT BINDING}}
+\fancyfoot[C]{\colorbox{yellow!24}{\textcolor{red!65!black}{\scriptsize HISTORICAL SIGNATURE SPECIMEN --- NOT AN EXECUTED AGREEMENT}}}
+\fancyfoot[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.35pt}
+\renewcommand{\footrulewidth}{0.35pt}
+\newcommand{\PacketRecord}{NS-2025-0417}
+\newcommand{\Watermark}{\textcolor{red!70!black}{\bfseries FICTIONAL TRAINING SPECIMEN --- NONBINDING}}
+\newcommand{\Parties}{Northstar Systems, Inc. (\textit{Provider}) and North Star Systems LLC (\textit{Customer})}
+\newcommand{\Signatory}{Mara E. Vale}
+\newcommand{\HistoricalMark}{\includegraphics[width=4.35cm,height=1.05cm]{\SignatureAsset}}
+\newcommand{\BlankMark}{\phantom{\HistoricalMark}}
+\begin{document}
+\thispagestyle{fancy}
+\begin{center}
+{\LARGE\bfseries MASTER SERVICES AGREEMENT}\par
+\vspace{4pt}{\large\bfseries DATA PROCESSING AND INTAKE SERVICES}\par
+\vspace{8pt}{\large Record \PacketRecord}\par
+\vspace{13pt}\fbox{\parbox{0.88\textwidth}{\centering\Watermark\\This entirely fictional document is a routing simulation. The historical image, when present, occupies the operative provider execution line only as visual test evidence. No party executed this specimen. Legally binding: false.}}\par
+\vspace{13pt}\textbf{Supplier:} Northstar Systems, Inc.\\
+\textbf{Customer:} North Star Systems LLC\\
+\textbf{Effective date:} 17 April 2025\\
+\textbf{Prepared by:} Commercial Operations, Northstar Systems, Inc.
+\end{center}
+\vspace{8pt}
+\textbf{Packet index}\par
+\begin{tabularx}{\textwidth}{@{}lXl@{}}
+\toprule
+Section & Description & Page\\
+\midrule
+Agreement & Services, fees, term, security and execution provisions & 2--3\\
+Amendment No. 2 & Rate schedule and notice changes, approved 17 April 2025 & 4\\
+Exhibit A & Service levels and invoice reference & 5\\
+Exhibit B & Data handling and record-retention schedule & 6\\
+\bottomrule
+\end{tabularx}
+\vspace{7pt}
+\textbf{Related records referenced but not incorporated:} Draft term sheet dated 03 February 2025 with file title ``FINAL EXECUTION COPY''; unsigned Northstar Harbor Systems, Inc. budget note dated 28 March 2025; superseded Amendment No. 1 dated 01 March 2025. These are separate records and do not alter this packet's status.
+\vspace{10pt}
+\textbf{Routing note.} The record identifier is reused in the fictional procurement register. File the agreement as one packet; do not treat schedules, exhibits, cover sheets, or superseded drafts as separate agreements.
+\newpage
+{\large\bfseries 1. PARTIES, DEFINITIONS AND TERM}\par
+This Master Services Agreement (this \textbf{Agreement}) is dated 17 April 2025 (the \textbf{Effective Date}) and is between the parties identified below. This specimen is not an offer, acceptance, instruction, or legal instrument.
+\par\begin{tabularx}{\textwidth}{@{}>{\bfseries}p{0.20\textwidth}X@{}}
+Provider & Northstar Systems, Inc., a fictional Delaware corporation, 41 Meridian Avenue, Suite 620, Albany, NY 12207.\\
+Customer & North Star Systems LLC, a fictional New York limited liability company, 14 Meridian Square, Floor 3, Albany, NY 12207.\\
+Affiliate & North Star Harbor Systems, Inc., a separate fictional entity, not a party and not an approved successor.\\
+\end{tabularx}\par
+\textbf{1.1 Definitions.} ``Authorized User'' means an individual enabled by Customer. ``Business Day'' means a weekday other than a New York State banking holiday. ``Customer Data'' means information Customer submits through the Services. ``Services'' means the hosted workflow tools described in Exhibit A. ``Writing'' includes a signed paper instrument or authenticated electronic record, but only when made by an authorized party representative.
+
+\textbf{1.2 Term.} The initial term begins on the Effective Date and ends 16 April 2026. Renewal requires a writing signed by both parties at least thirty days before expiration. Neither a budget note nor a draft labeled ``final'' satisfies that requirement.
+
+\textbf{1.3 Order of precedence.} A later amendment signed by both parties controls only for the clauses it expressly changes. Exhibit A controls service targets; Exhibit B controls retention. A related draft's title ``FINAL EXECUTION COPY'' is only a sample label and does not establish execution.
+\newpage
+{\large\bfseries 2. SERVICES, FEES AND CHANGE CONTROL}\par
+\textbf{2.1 Scope.} Provider will host the fictional intake workspace, maintain role-based access, and provide support during the coverage windows in Exhibit A. No implementation, data migration, or legal advice is included unless a signed change order says otherwise.
+
+\textbf{2.2 Charges.} Customer will pay the monthly charges in the table below within thirty days after receipt of an undisputed invoice. All figures are fictional and shown in U.S. dollars.
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Service & Units & Unit rate & Monthly total\\
+\midrule
+Workspace subscription & 1 & \$4,800.00 & \$4,800.00\\
+Managed intake seats & 24 & \$85.00 & \$2,040.00\\
+Retention storage & 2 TB & \$120.00 & \$240.00\\
+\midrule
+Subtotal & & & \$7,080.00\\
+Tax estimate (not a quote) & & & \$566.40\\
+\textbf{Not-to-exceed monthly amount} & & & \textbf{\$7,646.40}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{2.3 Change control.} A change request must identify the affected clause, requested effective date, price impact, and authorized representatives. A draft, initials in a routing table, an email subject line, or a signature appearing in an unrelated exhibit does not approve a change.
+
+\textbf{2.4 Notices.} Notices are effective on personal delivery, recognized courier receipt, or confirmed delivery to the addresses above. Notices to the similarly named North Star Harbor Systems, Inc. are ineffective for either party.
+\newpage
+{\large\bfseries AMENDMENT NO. 2 --- RATE AND NOTICE SCHEDULE}\par
+\textbf{Amendment date:} 17 April 2025\hfill\textbf{Proposed effective date:} 01 May 2025
+
+The fictional amendment below illustrates an image-bearing signature page. It is included solely for document-processing evaluation. \textbf{The historical signature image is not made by, authorized by, or attributed to either fictional party. This packet is not executed and creates no rights or obligations.}
+
+\vspace{10pt}
+\begin{tabularx}{\textwidth}{@{}p{0.17\textwidth}X@{}}
+\textbf{Section 2.2} & Replace the managed intake seat rate with \$82.50 per seat per month, subject to the existing not-to-exceed ceiling.\\
+\textbf{Section 2.4} & Add notices@northstar.example as a courtesy copy address. Delivery to the courtesy address alone is not effective notice.\\
+\textbf{Unchanged terms} & All other provisions remain unchanged. Amendment No. 1 remains superseded.\\
+\end{tabularx}
+
+\vspace{12pt}
+\textbf{Illustrative operative test line.} A historical public-domain handwriting image, when present, is placed on this provider execution line only to simulate a routing signal. It is not made by, authorized by, or attributed to either fictional party. No case in this corpus is legally binding.
+\vspace{4pt}
+\begin{center}
+\begin{tabularx}{0.94\textwidth}{@{}X X@{}}
+\textbf{PROVIDER} & \textbf{CUSTOMER}\\[7pt]
+Northstar Systems, Inc. & North Star Systems LLC\\[9pt]
+\rule{0.92\linewidth}{0.4pt} & \rule{0.92\linewidth}{0.4pt}\\[-2pt]
+\ifSigned\HistoricalMark\else\BlankMark\fi & \BlankMark\\[-2pt]
+\Signatory, VP, Commercial Operations & Jordan K. Vale, Procurement Director\\
+Date: 17 April 2025 & Date: 17 April 2025\\[5pt]
+\multicolumn{2}{c}{\footnotesize ARCHIVAL VISUAL SPECIMEN ONLY --- NOT A PARTY SIGNATURE --- NOT BINDING}\\
+\end{tabularx}
+\end{center}
+\textbf{Routing initials (not approvals):} M.V. / J.V. / L.R.\\
+\textbf{Exhibit reference:} See Exhibit A for service targets and Exhibit B for retention. This signature block is on page 4 of 6, not the last page of the packet.
+\newpage
+{\large\bfseries EXHIBIT A --- SERVICE LEVELS AND BILLING}\par
+\textbf{Measurement window:} calendar month, UTC. Service credits are the sole fictional remedy for failure to meet a target and require a request within thirty days.
+\begin{center}
+\begin{tabular}{@{}p{0.43\textwidth}rr@{}}
+\toprule
+Measure & Target & Credit ceiling\\
+\midrule
+Monthly availability & 99.90\% & 10\%\\
+Priority 1 first response & 1 hour & 5\%\\
+Priority 2 first response & 4 business hours & 2\%\\
+Export completion & 2 business days & 1\%\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Invoice fields.} Customer reference NS-PO-88421; billing period 01--30 April 2025; payment term Net 30; currency USD. Tax treatment must be verified by the recipient. Do not infer an executed agreement from an invoice reference or purchase-order number.
+
+\textbf{Record matching note.} This exhibit belongs to record NS-2025-0417. Similar file titles include ``Northstar Systems final form'', ``North Star Systems LLC budget'', and ``North Star Harbor Systems amendment''; those are distinct fictional records.
+
+\textbf{Exceptions.} Planned maintenance notified five days in advance is excluded from availability. Force majeure does not excuse payment for Services already delivered. No target in this table is a guarantee of an actual product or service.
+\newpage
+{\large\bfseries EXHIBIT B --- DATA HANDLING AND RETENTION}\par
+\begin{tabularx}{\textwidth}{@{}p{0.25\textwidth}X p{0.20\textwidth}@{}}
+\toprule
+Record class & Treatment & Retention\\
+\midrule
+Customer submissions & Encrypted in transit and at rest; role-limited access & 30 days after termination\\
+Audit events & Append-only access and export events & 12 months\\
+Support attachments & Restricted to assigned support personnel & 90 days\\
+Billing records & Limited to billing and compliance roles & 7 years\\
+\bottomrule
+\end{tabularx}
+
+\textbf{Deletion schedule.} Within thirty days after termination Provider deletes active Customer Data, except records retained under a legal obligation. Backup copies age out on a rolling cycle not exceeding ninety days. The schedule does not authorize disclosure to an affiliate.
+
+\textbf{Dates and references.} Effective date 2025-04-17. Amendment date 2025-04-17. Proposed change date 2025-05-01. Prior amendment date 2025-03-01. Draft term-sheet date 2025-02-03. The dates are intentionally repeated for extraction and conflict-resolution evaluation.
+
+\textbf{End of packet.} This final page is an exhibit, not an execution page. The only page containing the illustrative signature block is page 4. No other handwriting or marks in this packet represent execution.
+\end{document}
