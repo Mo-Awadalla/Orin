@@ -82,8 +82,7 @@ class DocumentIntake:
             )
             with pdf_session as pages:
                 text_content, region_found, pages_read = self.smart_reader.read(file_path, page_session=pages)
-                # Attribute while the opening pages are still in the session's bounded cache; located
-                # words are read only if the text has a role header row to split into columns.
+                # Attribute parties before signature scanning can evict the opening pages.
                 layouts = (pages.layout_words(n) for n in range(1, pages_read + 1)) if pages else ()
                 attribution = attribute_vendor(text_content, layouts)
                 status, sig_analysis = self.status_classifier.analyze_signatures(text_content, page_session=pages)

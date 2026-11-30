@@ -42,7 +42,10 @@ def test_a_folder_name_does_not_become_the_vendor(tmp_path):
         (tmp_path / folder / "order.txt").write_text("Purchase Order\nCustomer: Pine Ridge Inc.\nShip on Friday.")
     processor = DocumentProcessor(str(tmp_path))
     processor.process_contracts_enhanced(create_subfolders=False)
-    assert [row["metadata"]["vendor"] for row in processor.results["successful"]] == ["", ""]
+    sidecars = [json.loads(path.read_text()) for path in tmp_path.glob("*/*.metadata.json")]
+    assert len(sidecars) == 2
+    assert all(row["vendor"] == "" and row["review_required"] and row["vendor_evidence"]["state"] == "none"
+               for row in sidecars)
 
 
 def _run_folder_process(script, *args):

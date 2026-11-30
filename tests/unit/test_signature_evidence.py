@@ -72,7 +72,11 @@ def test_ocr_uncertainty_on_a_typeset_name_cannot_promote_a_blank_field(ocr_conf
     assert evidence['detections'] == [] and not evidence['has_signatures']
 
 
-@pytest.mark.parametrize('text', ['electronically signed by Customer.', 'By: /s/\nValerie Grant'])
+@pytest.mark.parametrize('text', [
+    'electronically signed by Customer.', 'By: /s/\nValerie Grant', 'By: /s/ pending',
+    '/s/ to be signed', '/s/ unsigned', '/s/ awaiting execution', '/s/ on file',
+    'DocuSigned by:\nSIGNATURE PAGE FOLLOWS', 'This document was electronically signed by\nTo Be Determined',
+])
 def test_template_has_no_named_electronic_signature(text):
     status, evidence = DocumentStatusClassifier().analyze_signatures(text)
     assert status == 'supporting'

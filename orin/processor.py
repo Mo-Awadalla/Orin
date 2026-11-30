@@ -162,6 +162,8 @@ class DocumentProcessor:
             metadata = {
                 'original_filename': os.path.basename(file_path),
                 'vendor': record.vendor,
+                'vendor_evidence': record.vendor_evidence,
+                'review_required': not record.vendor or bool(record.signature_analysis.get('review_required')),
                 'clean_vendor': record.clean_vendor,
                 'document_type': record.doc_type,
                 'status': record.status,

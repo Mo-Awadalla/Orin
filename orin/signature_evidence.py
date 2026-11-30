@@ -18,7 +18,8 @@ _COMPLETION = re.compile(
 _NAME_PART = re.compile(r"[^\W\d_]+(?:[.'’\-][^\W\d_]+)*\.?", re.UNICODE)
 _NAME_SUFFIX = re.compile(r"(?:\s+(?:on|at|via)\b|\s+(?:date|title|by|name)\s*:|[,;|]|\s+\d{4}[-/])", re.I)
 _PLACEHOLDER = re.compile(
-    r"\b(?:name|here|signatory|signer|representative|undersigned|party|parties|first last)\b", re.I,
+    r"\b(?:name|here|signatory|signer|representative|undersigned|party|parties|first last|signature|"
+    r"pending|unsigned|awaiting|execution|to be (?:signed|determined|completed)|on file)\b", re.I,
 )
 _EXAMPLE = re.compile(r"\b(?:example|sample|illustration|format|type|insert|enter)\b.*[:;]\s*$", re.I)
 _ADOPTED = re.compile(
@@ -38,13 +39,13 @@ _SIGNER_EVENT = re.compile(r"^(?:signer(?: name)?|recipient)\s*:\s*(.+?)[ \t]*\n
                            r"[A-Za-z]{3,9} \d{1,2},? \d{4}\b)", re.I | re.M)
 
 
-def _signer_name(value, *, slash=False):
+def _signer_name(value):
     name = _NAME_SUFFIX.split(value, maxsplit=1)[0].strip(' .')
     parts = name.split()
-    if ((1 if slash else 2) <= len(parts) <= 7 and 2 <= len(name) <= 160 and not _PLACEHOLDER.search(name)
+    if (2 <= len(parts) <= 7 and 2 <= len(name) <= 160 and not _PLACEHOLDER.search(name)
             and all(_NAME_PART.fullmatch(p) for p in parts)
-            and ((slash and name.islower()) or all(not p.islower() or p in
-                 {'de', 'del', 'da', 'dos', 'di', 'le', 'la', 'van', 'von', 'bin', 'al'} for p in parts))):
+            and all(not p.islower() or p in {'de', 'del', 'da', 'dos', 'di', 'le', 'la', 'van', 'von', 'bin', 'al'}
+                    for p in parts)):
         return name
     return None
 
@@ -60,7 +61,7 @@ def electronic_signatures(text):
         value = match[1]
         if not value and match.re is _COMPLETION and i + 1 < len(lines):
             value = lines[i + 1]
-        name = _signer_name(value, slash=match.re is _MARKER)
+        name = _signer_name(value)
         if not name and match.re is _MARKER and i + 1 < len(lines) and _ADOPTED.fullmatch(lines[i + 1]):
             designation = _DESIGNATION.fullmatch(value)
             if designation and _signer_name(designation[1]) and not _GENERIC.search(designation[1]):

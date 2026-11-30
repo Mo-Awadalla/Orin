@@ -82,7 +82,6 @@ def generate(
                     if intake.small_lm.is_available():
                         lm_result = intake.small_lm.analyze(text)
                         doc_type = (lm_result.get("doc_type") or "").upper().strip()
-                        vendor = (lm_result.get("vendor") or "").strip()
                         is_default = not doc_type
                         source = "lm"
                     else:
@@ -95,8 +94,8 @@ def generate(
                         continue
                     doc_type = intake.doc_type_classifier.identify_type(text, filename)
                     is_default = doc_type == "CONTRACT"
-                    vendor = attribute_vendor(text).vendor or ""
                     source = "regex"
+                vendor = attribute_vendor(text).vendor or ""
 
                 if not doc_type:
                     skipped += 1
@@ -143,7 +142,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--vendor-source",
         default="any",
         choices=["any", "text"],
-        help="Filter rows by where the vendor signal came from",
+        help="Use 'text' to require a vendor grounded in source text",
     )
     args = parser.parse_args(argv)
     return generate(
