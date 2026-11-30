@@ -11,6 +11,7 @@ from ..agent.models import AgentTask, State
 from ..agent.tasks import (
     enqueue_task,
     expire_meeting,
+    lock_watch_tasks,
     reconcile_watch_access,
     scrub_owner_access,
     supersede_observation,
@@ -53,12 +54,19 @@ def _observe_watch(watch: Watch) -> None:
         return
     pending = db.session.get(WatchRun, watch.pending_run_id) if watch.pending_run_id is not None else None
     pending_task = None
-    if kind == "meeting" and pending is not None:
+    tasks = None
+    enrolled = watch.meeting_enrollment_id is not None
+    if enrolled:
+        tasks = lock_watch_tasks(watch.id)
+        if pending is not None:
+            pending_task = tasks.get(pending.task_id)
+    elif kind == "meeting" and pending is not None:
         pending_task = db.session.scalar(select(AgentTask).where(
             AgentTask.id == pending.task_id,
         ).with_for_update().execution_options(populate_existing=True))
     sources = lock_authorized_sources(watch.tenant_id, watch.source_document_ids)
-    reconcile_watch_access(watch, sources)
+    if not reconcile_watch_access(watch, sources, tasks) and enrolled:
+        return
     if watch.pending_run_id is None:
         pending = pending_task = None
     observed_at = db.session.scalar(select(func.clock_timestamp()))

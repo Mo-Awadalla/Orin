@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy import and_, delete, func, or_, select
 
 from ..extensions import db
+from ..matters.models import Matter, MatterGrant
 from .evidence import Evidence, lock_owner, lock_sources, versions
 from .models import AgentTask, BlockReason, State
 from .provider import REQUEST_SECONDS
@@ -115,6 +116,31 @@ def scrub_watch(watch: Watch, tasks: dict[str, AgentTask] | None = None) -> None
 def reconcile_watch_access(
     watch: Watch, sources: AuthorizedSources | None, tasks: dict[str, AgentTask] | None = None,
 ) -> bool:
+    """For enrolled watches, pass every linked task already locked."""
+    if watch.meeting_enrollment_id is not None:
+        from ..watches.models import MeetingEnrollment
+
+        assert tasks is not None
+        pinned_revisions = db.session.scalar(
+            select(Matter.source_access_revisions)
+            .select_from(MeetingEnrollment)
+            .join(MatterGrant, MatterGrant.id == MeetingEnrollment.grant_id)
+            .join(Matter, Matter.id == MeetingEnrollment.matter_id)
+            .where(
+                MeetingEnrollment.id == watch.meeting_enrollment_id,
+                MeetingEnrollment.owner_id == watch.owner_id,
+                MeetingEnrollment.tenant_id == watch.tenant_id,
+                MeetingEnrollment.revoked_at.is_(None),
+                Matter.tenant_id == watch.tenant_id,
+                MatterGrant.matter_id == Matter.id,
+                MatterGrant.user_id == watch.owner_id,
+                MatterGrant.revoked_at.is_(None),
+            )
+            .with_for_update(read=True, of=MatterGrant)
+        )
+        if sources is None or pinned_revisions != sources.access_revisions:
+            watch.next_due_at = None
+            sources = None
     if sources is None:
         scrub_watch(watch, tasks)
         watch.coverage = {"kind": "access_unavailable"}
@@ -143,7 +169,9 @@ def scrub_owner_access(owner_id: int, tenant_id: int) -> None:
         watch.weekly_retry_slot = None
         watch.last_checked_at = now
         watch.coverage = {"kind": "access_unavailable"}
-        if watch.trigger["kind"] == "meeting":
+        if watch.meeting_enrollment_id is not None:
+            watch.next_due_at = None
+        elif watch.trigger["kind"] == "meeting":
             if watch.revoked_at is None and watch.next_due_at is not None:
                 checked_at = db.session.scalar(select(func.clock_timestamp()))
                 starts = meeting_start(watch.trigger)
@@ -224,8 +252,11 @@ def verified_evidence(scope: TaskScope, sources: AuthorizedSources | None = None
     ):
         from ..watches.sources import lock_authorized_sources, snapshot_versions
 
+        tasks = scope.watch_tasks
+        if tasks is None and watch.meeting_enrollment_id is not None:
+            tasks = lock_watch_tasks(watch.id)
         sources = sources or lock_authorized_sources(task.tenant_id, watch.source_document_ids)
-        if not reconcile_watch_access(watch, sources, scope.watch_tasks) or task.state == State.BLOCKED:
+        if not reconcile_watch_access(watch, sources, tasks) or task.state == State.BLOCKED:
             return None
         kind = watch.trigger["kind"]
         if kind == "meeting" and task.state in _ACTIVE_STATES and meeting_work_at(scope) is None:

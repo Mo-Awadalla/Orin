@@ -3,7 +3,7 @@ from unicodedata import normalize
 from uuid import UUID
 
 from flask import Blueprint, abort, jsonify, make_response, request
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from ..auth import current_user
@@ -89,15 +89,24 @@ def list_matters():
     active_user = lock_active_users(tenant_id, (user_id,)).get(user_id)
     if active_user is None:
         return jsonify({"error": "Unauthorized"}), 401
-    granted = select(MatterGrant.id).where(
-        MatterGrant.matter_id == Matter.id, MatterGrant.user_id == user_id, MatterGrant.revoked_at.is_(None),
-    ).exists()
-    query = select(Matter, granted.label("granted")).where(Matter.tenant_id == tenant_id).order_by(Matter.id)
+    query = (
+        select(Matter, MatterGrant.id)
+        .outerjoin(MatterGrant, and_(
+            MatterGrant.matter_id == Matter.id,
+            MatterGrant.user_id == user_id,
+            MatterGrant.revoked_at.is_(None),
+        ))
+        .where(Matter.tenant_id == tenant_id)
+        .order_by(Matter.id)
+    )
     if active_user.role != UserRole.ADMIN:
-        query = query.where(granted)
+        query = query.where(MatterGrant.id.is_not(None))
     return jsonify({"matters": [
-        {"id": matter.id, "name": matter.name, "source_document_ids": _source_ids(matter), "granted": allowed}
-        for matter, allowed in db.session.execute(query)
+        {
+            "id": matter.id, "name": matter.name, "source_document_ids": _source_ids(matter),
+            "granted": grant_id is not None, "grant_id": grant_id,
+        }
+        for matter, grant_id in db.session.execute(query)
     ]})
 
 

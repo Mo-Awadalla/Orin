@@ -76,6 +76,10 @@ Recommended components:
 
 ## 5. Rollback
 
+`0021_meeting_enrollments` refuses to downgrade after a recurring meeting
+enrollment exists. Older releases cannot enforce its Matter grant. Keep a
+compatible release or restore a backup from before enrollment.
+
 `0020_matter_handoffs` refuses to downgrade once a matter exists. Matters
 cannot be deleted through the API. Keep a compatible release or restore a
 backup from before matter setup.
@@ -227,22 +231,56 @@ review and confirm. Orin may update that private brief when the selected
 sources materially change. Identical checks stay quiet. The watch stops
 preparing at meeting start. It does not send to attendees or edit documents.
 
-Use a file of at most 64 KiB with one timed event. Prefer a UTC export.
-An IANA timezone is supported if the local time is unambiguous and the file
-does not redefine that timezone. Recurrences, all-day events, floating times,
-tentative events, cancellations, and replies are not accepted. The import is
-not a subscription. Reimporting unchanged details does not start another
-watch. If the meeting moves, revoke the original watch, import the updated
-file and confirm again. Revoking a cancelled meeting stops preparation.
+Use a file of at most 64 KiB with one timed event. Prefer a UTC export. An
+IANA timezone is supported if the file does not redefine it and every
+occurrence has an unambiguous local time.
+
+For recurring preparation, import a weekly series with
+`RRULE:FREQ=WEEKLY;COUNT=n`, where `n` is 2 to 52. Choose a Matter for which
+you have an active grant, then choose one date or the entire list of future
+dates. Review the dates, the Matter's documents, and when preparation starts.
+Confirm the selection. Only a confirmed series can suggest the same Matter
+on a later import. Orin never infers the Matter from an invitation.
+
+When the listed dates end, import a renewed series with the same calendar
+UID. Orin can suggest the prior Matter without revoking the earlier briefs.
+To replace dates that are still upcoming, revoke their enrollment first.
+Orin does not apply edits to individual recurring dates from `.ics` files.
+
+An enrollment authorizes one private brief per selected date. Revoking a
+watch stops one date. Revoking an enrollment stops all its dates. Revoking
+its Matter grant also stops preparation and withholds results. A new grant
+does not reopen that enrollment.
+
+Orin rejects unsupported recurrence rules, date exceptions, all-day events,
+floating times, tentative events, cancellations, and replies. Import is not
+a subscription. Reimporting unchanged details does not start another
+watch. If a standalone meeting moves, revoke its watch before confirming an
+updated file. To cancel an upcoming date, revoke its watch.
 
 API clients preview the event with `POST /api/v1/watches/meeting-draft`.
 Send the `.ics` file in a multipart `file` field. The response returns the
-event title, `starts_at` and an owner-bound `event_token`. To confirm, send a
-trigger with `kind: "meeting"`, `event_token` and integer `lead_minutes`,
+event title, `starts_at` and an owner-bound `event_token`. For a standalone
+event, send a trigger with `kind: "meeting"`, `event_token` and integer `lead_minutes`,
 along with `brief_mode: "standing"` and the usual confirmed definition.
 The token expires after one hour. If a retry outlives it, check **Your watches**
 before previewing the file again. The same confirmed definition still returns
 its previous watch ID after a fresh import.
+
+For an imported series, the preview adds `event.occurrence_starts_at` and,
+when available, `remembered_matter_id`. Use the active `grant_id` from
+`GET /api/v1/matters`.
+Send `POST /api/v1/watches/meeting-enrollments` with `event_token`, `matter_id`,
+`grant_id`, `instruction`, integer `lead_minutes`, and `confirmed: true`.
+Set `selection` to `"series"` or `{"starts_at": "<one listed date>"}`.
+Send a canonical UUID in `Idempotency-Key`. To recover a confirmation after
+a lost response, look up the receipt at
+`GET /api/v1/watches/meeting-enrollments/<confirmation_uuid>`.
+The command returns `{id, watch_ids}` with `201` for new enrollment or `200`
+for an exact replay. A conflicting selection returns `409`. Use
+`POST /api/v1/watches/meeting-enrollments/<id>/revoke` to stop that enrollment
+and hide its earlier briefs. A change to pinned source access also ends
+preparation. Restoring access does not reopen the enrollment.
 
 For an unresolved-only weekly digest, choose **Open items only** or set
 `report_mode` to `open_items` in the watch definition. The default `summary`

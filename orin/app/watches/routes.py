@@ -18,12 +18,21 @@ from .calendar import (
     parse_calendar_event,
     parse_meeting_trigger,
 )
-from .models import BriefAction, BriefMode, Outcome, ReportMode, Watch, WatchResolution, WatchRun
+from .enrollments import (
+    enrollment_bindings,
+    enrollments_bp,
+    has_active_enrollment,
+    invalid_meeting_draft,
+    parse_instruction,
+    remembered_matter_id,
+)
+from .models import BriefAction, BriefMode, MeetingEnrollment, Outcome, ReportMode, Watch, WatchResolution, WatchRun
 from .resolutions import current_resolutions, discard_expired_resolutions
 from .schedule import next_due, parse_trigger, suggest_trigger
 from .sources import MAX_SOURCE_DOCUMENTS, lock_authorized_sources, sources_are_authorized
 
 watches_bp = Blueprint("watches", __name__, url_prefix="/api/v1/watches")
+watches_bp.register_blueprint(enrollments_bp)
 
 
 @watches_bp.before_request
@@ -41,16 +50,6 @@ def no_watch_cache(response):
     return response
 
 
-def _parse_instruction(value: object) -> str:
-    if not isinstance(value, str) or len(value) > 2000 or "\x00" in value or not (instruction := value.strip()):
-        raise ValueError("Instruction must contain 1 to 2000 characters.")
-    try:
-        value.encode("utf-8")
-    except UnicodeError:
-        raise ValueError("Instruction must be valid Unicode.") from None
-    return instruction
-
-
 def _parse_definition(data, owner):
     fields = {"instruction", "source_document_ids", "trigger", "confirmed"}
     if not isinstance(data, dict) or data.keys() - {"brief_mode", "report_mode"} != fields:
@@ -59,7 +58,7 @@ def _parse_definition(data, owner):
         )
     if data["confirmed"] is not True:
         raise ValueError("The user must explicitly confirm the watch.")
-    instruction = _parse_instruction(data["instruction"])
+    instruction = parse_instruction(data["instruction"])
     ids = data["source_document_ids"]
     if (
         not isinstance(ids, list) or not 1 <= len(ids) <= MAX_SOURCE_DOCUMENTS
@@ -102,7 +101,7 @@ def draft_timing():
     try:
         if not isinstance(data, dict) or data.keys() != {"instruction"}:
             raise ValueError("Send instruction.")
-        instruction = _parse_instruction(data["instruction"])
+        instruction = parse_instruction(data["instruction"])
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
 
@@ -138,16 +137,18 @@ def draft_meeting():
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     user = current_user()
-    return jsonify({
-        "event": {"title": event["title"], "starts_at": event["starts_at"]},
-        "event_token": issue_event_token(
-            event, owner=(user.id, user.tenant_id), secret=current_app.config["SECRET_KEY"],
-        ),
-    })
-
-
-def _invalid_meeting_draft(error):
-    return jsonify({"error": error, "code": "meeting_draft_invalid"}), 400
+    owner = user.id, user.tenant_id
+    event_view = {"title": event["title"], "starts_at": event["starts_at"]}
+    draft = {"event": event_view, "event_token": issue_event_token(
+        event, owner=owner, secret=current_app.config["SECRET_KEY"],
+    )}
+    if "occurrence_starts_at" in event:
+        event_view["occurrence_starts_at"] = event["occurrence_starts_at"]
+        if not lock_owner(*owner):
+            return jsonify({"error": "Unauthorized"}), 401
+        if (matter_id := remembered_matter_id(owner, event["uid_sha256"])) is not None:
+            draft["remembered_matter_id"] = matter_id
+    return jsonify(draft)
 
 
 def _confirmed_definition(watch: Watch):
@@ -164,7 +165,7 @@ def create_watch():
         if key is not None and str(UUID(key)) != key:
             raise ValueError("Idempotency-Key must be a canonical UUID.")
     except InvalidMeetingDraft as error:
-        return _invalid_meeting_draft(str(error))
+        return invalid_meeting_draft(str(error))
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
     instruction, ids, trigger, mode, report_mode = definition
@@ -187,6 +188,8 @@ def create_watch():
                 return jsonify({"id": watch.id}), 200
         if any(watch.revoked_at is None for watch in previous):
             return jsonify({"error": "Revoke the existing watch for this meeting before confirming new details."}), 409
+        if has_active_enrollment(owner, trigger["uid_sha256"]):
+            return jsonify({"error": "Revoke the active meeting enrollment before confirming a standalone watch."}), 409
     if trigger["kind"] != "meeting" and not sources_are_authorized(user.tenant_id, ids):
         return jsonify({"error": "Source document not found"}), 404
     now = (
@@ -196,7 +199,7 @@ def create_watch():
     )
     due_at = next_due(trigger, now, first=True)
     if due_at is None:
-        return _invalid_meeting_draft("The meeting has already started. Import a future meeting.")
+        return invalid_meeting_draft("The meeting has already started. Import a future meeting.")
     watch = Watch(
         owner_id=user.id, tenant_id=user.tenant_id, instruction=instruction, source_document_ids=ids,
         confirmation_key=key, brief_mode=mode, report_mode=report_mode,
@@ -212,10 +215,22 @@ def create_watch():
 @watches_bp.get("")
 def list_watches():
     user = current_user()
-    if not lock_owner(user.id, user.tenant_id):
+    owner = user.id, user.tenant_id
+    if not lock_owner(*owner):
         return jsonify({"error": "Unauthorized"}), 401
     watches = db.session.scalars(_owned_watches().order_by(Watch.id.desc())).all()
-    return jsonify({"watches": [{
+    bindings = enrollment_bindings(owner, {
+        watch.meeting_enrollment_id for watch in watches if watch.meeting_enrollment_id is not None
+    })
+    return jsonify({"watches": [_watch_view(watch, bindings.get(watch.meeting_enrollment_id)) for watch in watches]})
+
+
+def _watch_view(watch: Watch, binding: tuple[MeetingEnrollment, bool] | None) -> dict:
+    coverage = watch.coverage
+    due_at, full_coverage_at = watch.next_due_at, watch.last_full_coverage_at
+    if binding is not None and not binding[1] and watch.revoked_at is None:
+        coverage, due_at, full_coverage_at = {"kind": "access_unavailable"}, None, None
+    result = {
         "id": watch.id,
         "instruction": watch.instruction,
         "source_document_ids": watch.source_document_ids,
@@ -223,15 +238,22 @@ def list_watches():
         "brief_mode": watch.brief_mode,
         "report_mode": watch.report_mode,
         "created_at": watch.created_at.isoformat(),
-        "next_due_at": watch.next_due_at.isoformat() if watch.next_due_at is not None else None,
+        "next_due_at": due_at.isoformat() if due_at is not None else None,
         "revoked_at": watch.revoked_at.isoformat() if watch.revoked_at else None,
         "last_checked_at": watch.last_checked_at.isoformat() if watch.last_checked_at else None,
-        "last_full_coverage_at": watch.last_full_coverage_at.isoformat() if watch.last_full_coverage_at else None,
-        "coverage": watch.coverage,
-        "last_outcome": (
-            Outcome.INCOMPLETE if watch.coverage == {"kind": "access_unavailable"} else watch.last_outcome
-        ),
-    } for watch in watches]})
+        "last_full_coverage_at": full_coverage_at.isoformat() if full_coverage_at else None,
+        "coverage": coverage,
+        "last_outcome": Outcome.INCOMPLETE if coverage == {"kind": "access_unavailable"} else watch.last_outcome,
+    }
+    if binding is not None:
+        enrollment, _ = binding
+        result.update(
+            meeting_enrollment_id=enrollment.id,
+            matter_id=enrollment.matter_id,
+            meeting_enrollment_scope="occurrence" if enrollment.selection_start is not None else "series",
+            meeting_enrollment_revoked_at=enrollment.revoked_at.isoformat() if enrollment.revoked_at else None,
+        )
+    return result
 
 
 def _run_view(run: WatchRun, view: dict | None) -> dict:

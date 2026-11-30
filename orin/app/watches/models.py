@@ -25,9 +25,45 @@ class Outcome(StrEnum):
     FAILED = "failed"
 
 
+class MeetingEnrollment(db.Model):
+    __tablename__ = "meeting_enrollments"
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ("grant_id", "matter_id", "owner_id"),
+            ("matter_grants.id", "matter_grants.matter_id", "matter_grants.user_id"),
+            name="fk_meeting_enrollments_grant",
+        ),
+        db.UniqueConstraint("id", "owner_id", "tenant_id", name="uq_meeting_enrollments_identity"),
+        db.UniqueConstraint("owner_id", "tenant_id", "confirmation_key", name="uq_meeting_enrollments_confirmation"),
+        db.UniqueConstraint("owner_id", "tenant_id", "definition_sha256", name="uq_meeting_enrollments_definition"),
+        db.Index(
+            "ix_meeting_enrollments_active_uid", "owner_id", "tenant_id", "calendar_uid_sha256",
+            postgresql_where=db.text("revoked_at IS NULL"), sqlite_where=db.text("revoked_at IS NULL"),
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False)
+    calendar_uid_sha256 = db.Column(db.String(64), nullable=False)
+    matter_id = db.Column(db.Integer, nullable=False)
+    grant_id = db.Column(db.Integer, nullable=False)
+    selection_start = db.Column(db.DateTime(timezone=True))
+    confirmation_key = db.Column(db.String(36), nullable=False)
+    definition_sha256 = db.Column(db.String(64), nullable=False)
+    schedule_fingerprint = db.Column(db.String(64), nullable=False)
+    revoked_at = db.Column(db.DateTime(timezone=True))
+
+
 class Watch(db.Model):
     __tablename__ = "watches"
     __table_args__ = (
+        db.ForeignKeyConstraint(
+            ("meeting_enrollment_id", "owner_id", "tenant_id"),
+            ("meeting_enrollments.id", "meeting_enrollments.owner_id", "meeting_enrollments.tenant_id"),
+            name="fk_watches_meeting_enrollment",
+        ),
+        db.Index("ix_watches_meeting_enrollment", "meeting_enrollment_id", "id"),
         db.Index("ix_watches_owner_tenant", "owner_id", "tenant_id"),
         db.Index("uq_watches_confirmation", "owner_id", "tenant_id", "confirmation_key", unique=True),
         db.Index(
@@ -47,6 +83,7 @@ class Watch(db.Model):
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False)
     confirmation_key = db.Column(db.String(36))
+    meeting_enrollment_id = db.Column(db.Integer)
     brief_mode = db.Column(db.String(8), nullable=False, server_default="none")
     report_mode = db.Column(db.String(10), nullable=False, server_default="summary")
     instruction = db.Column(db.String(2000), nullable=False)

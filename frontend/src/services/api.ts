@@ -395,7 +395,40 @@ type MeetingEvent = { title: string; starts_at: string };
 export type WatchTrigger = WatchScheduleTrigger
   | ({ kind: "meeting"; uid_sha256: string; lead_minutes: number } & MeetingEvent);
 
-export type WatchMeetingDraft = { event: MeetingEvent; event_token: string };
+export type WatchMeetingDraft = {
+  event: MeetingEvent & { occurrence_starts_at?: string[] };
+  event_token: string;
+  remembered_matter_id?: number | null;
+};
+
+export interface Matter {
+  id: number;
+  name: string;
+  source_document_ids: number[];
+  granted: boolean;
+  grant_id: number | null;
+}
+
+export async function listMatters(token: string, signal: AbortSignal): Promise<{ matters: Matter[] }> {
+  const response = await fetch(`${BASE_URL}/matters`, { headers: authHeaders(token), signal });
+  return handleResponse<{ matters: Matter[] }>(response);
+}
+
+export type MeetingEnrollmentSelection = "series" | { starts_at: string };
+
+interface MeetingEnrollmentDefinition {
+  event_token: string;
+  matter_id: number;
+  grant_id: number;
+  selection: MeetingEnrollmentSelection;
+  instruction: string;
+  lead_minutes: number;
+}
+
+interface MeetingEnrollmentReceipt {
+  id: number;
+  watch_ids: number[];
+}
 
 export type WatchTimingDraft =
   | { state: "suggested"; trigger: WatchScheduleTrigger }
@@ -433,6 +466,10 @@ export interface Watch extends WatchSources {
   coverage: WatchCoverage | null;
   last_outcome: string | null;
   revoked_at: string | null;
+  meeting_enrollment_id?: number;
+  matter_id?: number;
+  meeting_enrollment_scope?: "series" | "occurrence";
+  meeting_enrollment_revoked_at?: string | null;
 }
 
 export async function listWatches(token: string): Promise<{ watches: Watch[] }> {
@@ -474,6 +511,27 @@ export async function createWatch(token: string, key: string, definition: WatchD
 
 export async function revokeWatch(token: string, id: number): Promise<void> {
   const response = await fetch(`${BASE_URL}/watches/${id}/revoke`, { method: "POST", headers: authHeaders(token) });
+  if (!response.ok) await handleResponse(response);
+}
+
+export async function createMeetingEnrollment(token: string, key: string, definition: MeetingEnrollmentDefinition) {
+  const response = await fetch(`${BASE_URL}/watches/meeting-enrollments`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ ...definition, confirmed: true }),
+  });
+  return { receipt: await handleResponse<MeetingEnrollmentReceipt>(response), existed: response.status === 200 };
+}
+
+export async function findMeetingEnrollmentReceipt(token: string, key: string): Promise<MeetingEnrollmentReceipt | null> {
+  const response = await fetch(`${BASE_URL}/watches/meeting-enrollments/${key}`, { headers: authHeaders(token) });
+  return response.status === 404 ? null : handleResponse<MeetingEnrollmentReceipt>(response);
+}
+
+export async function revokeMeetingEnrollment(token: string, id: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/watches/meeting-enrollments/${id}/revoke`, {
+    method: "POST", headers: authHeaders(token),
+  });
   if (!response.ok) await handleResponse(response);
 }
 

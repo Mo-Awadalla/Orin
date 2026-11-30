@@ -5,8 +5,10 @@ import PageMeta from "../components/common/PageMeta";
 import Button from "../components/ui/button/Button";
 import WatchHistory, { type BriefApproval, type WatchChangeAttempt, type WatchChangeTarget } from "./WatchHistory";
 import {
-  ApiError, answerWatchQuestion, approvePrivateBrief, createWatch, draftWatchMeeting, draftWatchTiming, forgetWatchResolution, listDocuments, listWatches, revokeWatch,
-  type BriefMode, type Document, type Watch, type WatchMeetingDraft, type WatchQuestion, type WatchReportMode, type WatchScheduleTrigger, type WatchTimingDraft, type WatchTrigger,
+  ApiError, answerWatchQuestion, approvePrivateBrief, createMeetingEnrollment, createWatch, draftWatchMeeting, draftWatchTiming,
+  findMeetingEnrollmentReceipt, forgetWatchResolution, listDocuments, listMatters, listWatches, revokeMeetingEnrollment, revokeWatch,
+  type BriefMode, type Document, type Matter, type MeetingEnrollmentSelection, type Watch, type WatchMeetingDraft,
+  type WatchQuestion, type WatchReportMode, type WatchScheduleTrigger, type WatchTimingDraft, type WatchTrigger,
 } from "../services/api";
 
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -49,16 +51,21 @@ type WatchOutput =
 
 const defaultOutput: WatchOutput = { reportMode: "summary", briefMode: "none" };
 
-type ReviewedTiming =
-  | { kind: "regular"; trigger: WatchScheduleTrigger; output: WatchOutput }
-  | { kind: "meeting"; draft: WatchMeetingDraft; leadMinutes: number };
+type GrantedMatter = Matter & { grant_id: number };
+type MatterOptions =
+  | { state: "loading" }
+  | { state: "error"; message: string }
+  | { state: "ready"; matters: GrantedMatter[] };
 
-type Review = {
-  key: string;
-  instruction: string;
-  sources: readonly Document[];
-  timing: ReviewedTiming;
-};
+type EnrollmentScope = { kind: "series" } | { kind: "occurrence"; startsAt: string };
+
+type ReviewedWatch =
+  | { kind: "regular"; sources: readonly Document[]; trigger: WatchScheduleTrigger; output: WatchOutput }
+  | { kind: "meeting"; sources: readonly Document[]; draft: WatchMeetingDraft; leadMinutes: number }
+  | { kind: "enrollment"; matter: GrantedMatter; title: string; eventToken: string;
+      selection: MeetingEnrollmentSelection; startsAt: readonly string[]; leadMinutes: number };
+
+type Review = { key: string; instruction: string } & ReviewedWatch;
 
 type Setup =
   | { state: "edit" }
@@ -85,6 +92,17 @@ function MeetingTime({ instant }: { instant: string }) {
   return <time dateTime={instant}>{meetingDateFormat.format(new Date(instant))} UTC</time>;
 }
 
+function preparationTime(startsAt: string, leadMinutes: number) {
+  return new Date(Date.parse(startsAt) - leadMinutes * 60_000).toISOString();
+}
+
+function enrollmentReceiptNotice(id: number, count: number, existed = true) {
+  const scope = `${count} ${count === 1 ? "occurrence" : "occurrences"}`;
+  return existed
+    ? `Enrollment #${id} was already confirmed for ${scope}. Check its current status in Your watches.`
+    : `Enrollment #${id} started for ${scope}.`;
+}
+
 function message(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
@@ -101,6 +119,16 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
   const timingReady = timingDraft.state === "manual";
   const [meetingImport, setMeetingImport] = useState<MeetingImport>({ state: "empty" });
   const [meetingLead, setMeetingLead] = useState("");
+  const [matterOptions, setMatterOptions] = useState<MatterOptions>({ state: "loading" });
+  const [meetingGrant, setMeetingGrant] = useState("");
+  const [enrollmentScope, setEnrollmentScope] = useState<EnrollmentScope | null>(null);
+  const seriesDraft = kind === "meeting" && meetingImport.state === "ready" && meetingImport.draft.event.occurrence_starts_at
+    ? meetingImport.draft : undefined;
+  const occurrenceStarts = seriesDraft?.event.occurrence_starts_at;
+  const meetingMatter = matterOptions.state === "ready"
+    ? matterOptions.matters.find((matter) => String(matter.grant_id) === meetingGrant) : undefined;
+  const rememberedMatter = seriesDraft && matterOptions.state === "ready"
+    ? matterOptions.matters.find((matter) => matter.id === seriesDraft.remembered_matter_id) : undefined;
   const [output, setOutput] = useState<WatchOutput>(defaultOutput);
   const { reportMode, briefMode } = output;
   const [setup, setSetup] = useState<Setup>({ state: "edit" });
@@ -197,11 +225,28 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     const request = new AbortController();
     meetingRequest.current = request;
     setMeetingImport({ state: "loading" });
+    setMeetingGrant("");
+    setEnrollmentScope(null);
+    setMatterOptions({ state: "loading" });
     setError("");
     setNotice("");
     try {
       const draft = await draftWatchMeeting(token, file, request.signal);
-      if (!request.signal.aborted) setMeetingImport({ state: "ready", draft });
+      if (request.signal.aborted) return;
+      setMeetingImport({ state: "ready", draft });
+      if (draft.event.occurrence_starts_at) {
+        try {
+          const { matters } = await listMatters(token, request.signal);
+          if (!request.signal.aborted) setMatterOptions({
+            state: "ready",
+            matters: matters.filter((matter): matter is GrantedMatter => matter.granted && matter.grant_id != null),
+          });
+        } catch (error) {
+          if (!request.signal.aborted) setMatterOptions({
+            state: "error", message: `${message(error, "Unable to load matters.")} Import the file again to retry.`,
+          });
+        }
+      }
     } catch (error) {
       if (!request.signal.aborted) setMeetingImport({
         state: "error",
@@ -243,8 +288,8 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     if (!timingReady) return;
     setNotice("");
     setError("");
-    if (!instruction.trim() || !selected.length) {
-      setError("Enter an instruction and select at least one source.");
+    if (!instruction.trim() || (!seriesDraft && !selected.length)) {
+      setError(seriesDraft ? "Enter an instruction." : "Enter an instruction and select at least one source.");
       return;
     }
     if (kind === "weekly") {
@@ -255,7 +300,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
         return;
       }
     }
-    let timing: ReviewedTiming;
+    let details: ReviewedWatch;
     if (kind === "meeting") {
       if (meetingImport.state !== "ready" || meetingRequest.current) return;
       const leadMinutes = Number(meetingLead);
@@ -263,10 +308,28 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
         setError("Enter a whole number from 1 to 10,080 for the meeting lead time.");
         return;
       }
-      timing = { kind, draft: meetingImport.draft, leadMinutes };
+      if (seriesDraft && occurrenceStarts) {
+        if (!meetingMatter || !enrollmentScope) {
+          setError("Choose a matter and which occurrences to enroll.");
+          return;
+        }
+        if (enrollmentScope.kind === "occurrence" && !occurrenceStarts.includes(enrollmentScope.startsAt)) {
+          setError("Choose one of the listed meeting starts.");
+          return;
+        }
+        details = {
+          kind: "enrollment", matter: meetingMatter, title: seriesDraft.event.title, eventToken: seriesDraft.event_token,
+          selection: enrollmentScope.kind === "series" ? "series" : { starts_at: enrollmentScope.startsAt },
+          startsAt: enrollmentScope.kind === "series" ? occurrenceStarts : [enrollmentScope.startsAt],
+          leadMinutes,
+        };
+      } else {
+        details = { kind, draft: meetingImport.draft, leadMinutes, sources: selected };
+      }
     } else {
-      timing = {
+      details = {
         kind: "regular",
+        sources: selected,
         trigger: kind === "on_change" ? { kind } : { kind, weekday, time, timezone: timezone.trim() },
         output,
       };
@@ -277,10 +340,63 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
     const key = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     setSetup({ state: "review", review: {
-      key,
-      instruction: instruction.trim(), sources: selected,
-      timing,
+      key, instruction: instruction.trim(), ...details,
     } });
+  }
+
+  async function finishConfirmation(review: Review, text: string) {
+    resetForm(review);
+    setSetup({ state: "edit" });
+    setNotice(text);
+    await onChange();
+  }
+
+  function resetForm(review: Review) {
+    setInstruction("");
+    setTimingDraft({ state: "manual" });
+    setSelected([]);
+    setOutput(defaultOutput);
+    if (review.kind !== "regular") clearMeeting();
+  }
+
+  async function confirmEnrollment(review: Extract<Review, { kind: "enrollment" }>, retry: boolean) {
+    let checkingReceipt = retry;
+    try {
+      if (retry) {
+        const receipt = await findMeetingEnrollmentReceipt(token, review.key);
+        if (receipt) {
+          await finishConfirmation(review, enrollmentReceiptNotice(receipt.id, receipt.watch_ids.length));
+          return;
+        }
+        checkingReceipt = false;
+      }
+      const { receipt, existed } = await createMeetingEnrollment(token, review.key, {
+        event_token: review.eventToken, matter_id: review.matter.id, grant_id: review.matter.grant_id,
+        selection: review.selection, instruction: review.instruction, lead_minutes: review.leadMinutes,
+      });
+      await finishConfirmation(review, enrollmentReceiptNotice(receipt.id, receipt.watch_ids.length, existed));
+    } catch (error) {
+      const reimport = error instanceof ApiError && error.code === "meeting_draft_invalid";
+      if (!checkingReceipt && (reimport || !(error instanceof ApiError) || error.status >= 500)) {
+        const receipt = await findMeetingEnrollmentReceipt(token, review.key).catch(() => undefined);
+        if (receipt) {
+          await finishConfirmation(review, enrollmentReceiptNotice(receipt.id, receipt.watch_ids.length));
+          return;
+        }
+        if (reimport && receipt === null) {
+          setMeetingImport({ state: "error", message: error.message });
+          setSetup({ state: "edit" });
+          return;
+        }
+      } else if (!checkingReceipt && error instanceof ApiError) {
+        setSetup({ state: "review", review });
+        setError(error.message);
+        return;
+      }
+      setSetup({ state: "uncertain", review });
+      setError("Orin could not confirm whether this enrollment started. Retry here to check the receipt before sending the same confirmation again. If you leave, check Your watches before starting again.");
+      await onChange();
+    }
   }
 
   async function confirm() {
@@ -288,23 +404,26 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
     const { review } = setup;
     setError("");
     setSetup({ state: "saving", review });
+    if (review.kind === "enrollment") {
+      await confirmEnrollment(review, setup.state === "uncertain");
+      return;
+    }
     let existed: boolean;
     try {
       const details = { instruction: review.instruction, source_document_ids: review.sources.map(({ id }) => id) };
-      const { timing } = review;
-      ({ existed } = await createWatch(token, review.key, timing.kind === "meeting" ? {
+      ({ existed } = await createWatch(token, review.key, review.kind === "meeting" ? {
         ...details,
-        trigger: { kind: "meeting", event_token: timing.draft.event_token, lead_minutes: timing.leadMinutes },
+        trigger: { kind: "meeting", event_token: review.draft.event_token, lead_minutes: review.leadMinutes },
         brief_mode: "standing",
         report_mode: "summary",
       } : {
         ...details,
-        trigger: timing.trigger,
-        brief_mode: timing.output.briefMode,
-        report_mode: timing.output.reportMode,
+        trigger: review.trigger,
+        brief_mode: review.output.briefMode,
+        report_mode: review.output.reportMode,
       }));
     } catch (error) {
-      if (error instanceof ApiError && error.code === "meeting_draft_invalid" && review.timing.kind === "meeting") {
+      if (error instanceof ApiError && error.code === "meeting_draft_invalid" && review.kind === "meeting") {
         setMeetingImport({ state: "error", message: error.message });
         setSetup({ state: "edit" });
         if (setup.state === "uncertain") {
@@ -321,17 +440,10 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
       }
       return;
     }
-    setInstruction("");
-    setTimingDraft({ state: "manual" });
-    setSelected([]);
-    setOutput(defaultOutput);
-    if (review.timing.kind === "meeting") clearMeeting();
-    setSetup({ state: "edit" });
-    setNotice(existed ? "This watch was already confirmed. Check its current status." : "Watch started.");
-    await onChange();
+    await finishConfirmation(review, existed ? "This watch was already confirmed. Check its current status." : "Watch started.");
   }
 
-  const reviewedTiming = setup.state === "edit" ? undefined : setup.review.timing;
+  const reviewed = setup.state === "edit" ? undefined : setup.review;
 
   return (
     <section className={panelClass} aria-labelledby="watch-setup-title">
@@ -345,7 +457,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
             <textarea ref={instructionInput} className={fieldClass} rows={3} required maxLength={2000} value={instruction}
               onChange={(e) => changeInstruction(e.target.value)} placeholder="Tell me when a decision changes." />
           </label>
-          <fieldset className="min-w-0 space-y-2">
+          {!seriesDraft && <fieldset className="min-w-0 space-y-2">
             <legend className="text-sm font-medium">Source documents</legend>
             <p className={muted}>Choose up to {sourceLimit} documents. Orin checks only the sources you select.</p>
             <label className="sr-only" htmlFor="watch-source-search">Search source documents</label>
@@ -383,7 +495,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
                 </li>)}
               </ul>
             </div>
-          </fieldset>
+          </fieldset>}
           <div className="space-y-2">
             <div>
               <button type="button" className={`${secondary} aria-disabled:opacity-50`} disabled={!instruction.trim()}
@@ -429,7 +541,7 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
             </div>}
             {kind === "meeting" && <fieldset className="min-w-0 space-y-3">
               <legend className="text-sm font-medium">Meeting details</legend>
-              <p id="meeting-calendar-help" className={muted}>Import an .ics file for one meeting. Orin does not sync calendar changes.</p>
+              <p id="meeting-calendar-help" className={muted}>Import an .ics file for one meeting or a weekly series with a set number of meetings. Orin does not sync calendar changes.</p>
               <label className={`${secondary} inline-flex cursor-pointer focus-within:outline-2 focus-within:outline-brand-500`}>
                 <input ref={meetingFileInput} className="sr-only" type="file" accept=".ics,text/calendar" aria-describedby="meeting-calendar-help"
                   onChange={(e) => {
@@ -443,12 +555,58 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
                 {meetingImport.state === "loading" && "Importing calendar file…"}
                 {meetingImport.state === "ready" && <>
                   <p className="font-medium text-gray-900 wrap-anywhere dark:text-white">{meetingImport.draft.event.title}</p>
-                  <p>Meeting start <MeetingTime instant={meetingImport.draft.event.starts_at} /></p>
+                  {occurrenceStarts ? <p>{occurrenceStarts.length} upcoming {occurrenceStarts.length === 1 ? "occurrence" : "occurrences"} in this file</p>
+                    : <p>Meeting start <MeetingTime instant={meetingImport.draft.event.starts_at} /></p>}
                 </>}
               </div>
               {meetingImport.state === "error" && <p role="alert" className="text-sm text-error-700 wrap-anywhere dark:text-error-300">
                 {meetingImport.message}
               </p>}
+              {seriesDraft && occurrenceStarts && <>
+                <details className={muted} open>
+                  <summary className="cursor-pointer font-medium">Upcoming meeting starts (UTC)</summary>
+                  <ol className="mt-2 list-decimal space-y-1 pl-5">
+                    {occurrenceStarts.map((instant) => <li key={instant}><MeetingTime instant={instant} /></li>)}
+                  </ol>
+                </details>
+                {matterOptions.state === "loading" ? <p role="status" className={muted}>Loading matters…</p>
+                  : matterOptions.state === "error" ? <p role="alert" className={muted}>{matterOptions.message}</p>
+                  : matterOptions.matters.length === 0 ? <p className={muted}>You need an active grant to a matter to enroll these dates.</p>
+                  : <label className="grid gap-1.5 text-sm font-medium">
+                    Matter
+                    <select className={selectClass} required value={meetingGrant}
+                      onChange={(e) => setMeetingGrant(e.target.value)}>
+                      <option value="">Choose a matter</option>
+                      {matterOptions.matters.map((matter) => <option key={matter.grant_id} value={matter.grant_id}>
+                        {matter.name}{matter.id === rememberedMatter?.id ? " (previously used for this series)" : ""}
+                      </option>)}
+                    </select>
+                  </label>}
+                {meetingMatter && <p className={`${muted} wrap-anywhere`}>
+                  Sources from this matter: {meetingMatter.source_document_ids.map((id) => `#${id}`).join(", ")}
+                </p>}
+                <fieldset className="min-w-0 space-y-2">
+                  <legend className="text-sm font-medium">Which occurrences should Orin prepare for?</legend>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input type="radio" className="size-4 shrink-0 accent-brand-600" name="meeting-enrollment-scope"
+                      checked={enrollmentScope?.kind === "series"} onChange={() => setEnrollmentScope({ kind: "series" })} required />
+                    Entire listed series
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input type="radio" className="size-4 shrink-0 accent-brand-600" name="meeting-enrollment-scope"
+                      checked={enrollmentScope?.kind === "occurrence"} onChange={() => setEnrollmentScope({ kind: "occurrence", startsAt: "" })} required />
+                    One occurrence
+                  </label>
+                  {enrollmentScope?.kind === "occurrence" && <label className="grid gap-1.5 text-sm font-medium">
+                    Meeting start
+                    <select className={selectClass} required value={enrollmentScope.startsAt}
+                      onChange={(e) => setEnrollmentScope({ kind: "occurrence", startsAt: e.target.value })}>
+                      <option value="">Choose a meeting start</option>
+                      {occurrenceStarts.map((instant) => <option key={instant} value={instant}>{meetingDateFormat.format(new Date(instant))} UTC</option>)}
+                    </select>
+                  </label>}
+                </fieldset>
+              </>}
               <label className="grid gap-1.5 text-sm font-medium">
                 Minutes before the meeting
                 <input className={fieldClass} type="number" min={1} max={maxMeetingLead} step={1} required
@@ -490,46 +648,74 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
               </p>}
             </div>}
           </>}
-          <div><Button size="sm" disabled={!timingReady || (kind === "meeting" && meetingImport.state !== "ready")}>Review watch</Button></div>
+          <div><Button size="sm" disabled={!timingReady || (kind === "meeting" && meetingImport.state !== "ready")
+            || (!!seriesDraft && (matterOptions.state !== "ready" || matterOptions.matters.length === 0))}>
+            {seriesDraft ? "Review enrollment" : "Review watch"}
+          </Button></div>
         </form>
       ) : (
         <div className="mt-4 space-y-4">
-          <h3 ref={reviewHeading} tabIndex={-1} className="text-base font-semibold">Review watch authority</h3>
+          <h3 ref={reviewHeading} tabIndex={-1} className="text-base font-semibold">
+            {reviewed?.kind === "enrollment" ? "Review meeting enrollment" : "Review watch authority"}
+          </h3>
           <dl className="space-y-3 text-sm">
             <div><dt className="font-medium">Instruction</dt><dd className="mt-1 whitespace-pre-wrap wrap-anywhere">{setup.review.instruction}</dd></div>
-            <div><dt className="font-medium">Sources</dt><dd className="mt-1"><ul className="list-disc space-y-1 pl-5">
-              {setup.review.sources.map((doc) => <li key={doc.id} className="wrap-anywhere">{doc.original_name} #{doc.id}</li>)}
-            </ul></dd></div>
-            {reviewedTiming?.kind === "meeting" ? <>
-              <div><dt className="font-medium">Meeting</dt><dd className="mt-1 wrap-anywhere">{reviewedTiming.draft.event.title}</dd></div>
+            {reviewed?.kind === "enrollment" ? <>
+              <div><dt className="font-medium">Meeting</dt><dd className="mt-1 wrap-anywhere">{reviewed.title}</dd></div>
+              <div><dt className="font-medium">Matter and grant</dt>
+                <dd className="mt-1 wrap-anywhere">{reviewed.matter.name} (matter #{reviewed.matter.id}, grant #{reviewed.matter.grant_id})</dd>
+              </div>
+              <div><dt className="font-medium">Sources</dt>
+                <dd className="mt-1 wrap-anywhere">All documents pinned to this matter: {reviewed.matter.source_document_ids.map((id) => `#${id}`).join(", ")}</dd>
+              </div>
+              <div><dt className="font-medium">{reviewed.selection === "series" ? `Entire listed series (${reviewed.startsAt.length})` : "One occurrence"}</dt>
+                <dd className="mt-1 space-y-2">
+                  <p className={muted}>Lead time: {reviewed.leadMinutes} {reviewed.leadMinutes === 1 ? "minute" : "minutes"}. If a preparation time has passed, that watch is due when you confirm.</p>
+                  <ol className="divide-y divide-gray-200 dark:divide-gray-800">
+                    {reviewed.startsAt.map((instant) => <li key={instant} className="space-y-1 py-2">
+                      <p>Meeting start <MeetingTime instant={instant} /></p>
+                      <p className={muted}>Start preparing <MeetingTime instant={preparationTime(instant, reviewed.leadMinutes)} /></p>
+                    </li>)}
+                  </ol>
+                </dd>
+              </div>
+            </> : reviewed && <div><dt className="font-medium">Sources</dt><dd className="mt-1"><ul className="list-disc space-y-1 pl-5">
+              {reviewed.sources.map((doc) => <li key={doc.id} className="wrap-anywhere">{doc.original_name} #{doc.id}</li>)}
+            </ul></dd></div>}
+            {reviewed?.kind === "meeting" && <>
+              <div><dt className="font-medium">Meeting</dt><dd className="mt-1 wrap-anywhere">{reviewed.draft.event.title}</dd></div>
               <div><dt className="font-medium">Meeting start</dt>
-                <dd className="mt-1"><MeetingTime instant={reviewedTiming.draft.event.starts_at} /></dd>
+                <dd className="mt-1"><MeetingTime instant={reviewed.draft.event.starts_at} /></dd>
               </div>
               <div><dt className="font-medium">Start preparing</dt>
                 <dd className="mt-1">
-                  <MeetingTime instant={new Date(Date.parse(reviewedTiming.draft.event.starts_at) - reviewedTiming.leadMinutes * 60_000).toISOString()} />
-                  <p className={muted}>Lead time: {reviewedTiming.leadMinutes} {reviewedTiming.leadMinutes === 1 ? "minute" : "minutes"}</p>
+                  <MeetingTime instant={preparationTime(reviewed.draft.event.starts_at, reviewed.leadMinutes)} />
+                  <p className={muted}>Lead time: {reviewed.leadMinutes} {reviewed.leadMinutes === 1 ? "minute" : "minutes"}</p>
                 </dd>
               </div>
+            </>}
+            {reviewed && reviewed.kind !== "regular" ? <>
               <div><dt className="font-medium">Standing private brief authority</dt>
                 <dd className="mt-1 space-y-1">
-                  <p>Orin may create your private meeting brief from the selected sources and replace it without asking if those sources materially change before the meeting starts. Orin may ask you a question when it needs clarification.</p>
+                  <p>Orin may create a private meeting brief {reviewed.kind === "enrollment" ? "for each confirmed occurrence from the matter’s pinned documents" : "from the selected sources"} and replace it without asking if those sources materially change before the meeting starts. Orin may ask you a question when it needs clarification.</p>
                   <p>Orin cannot edit source documents or another watch, or send external messages.</p>
                 </dd>
               </div>
               <div><dt className="font-medium">Calendar scope</dt>
-                <dd className="mt-1">Calendar changes do not sync. If the meeting is cancelled, revoke this watch. If it moves, revoke this watch, import the updated file and confirm again.</dd>
+                <dd className="mt-1">{reviewed.kind === "enrollment"
+                  ? "Calendar changes do not sync. To replace upcoming dates, revoke their enrollment before confirming an updated file. Once the listed dates end, you can confirm a renewed series without revoking earlier briefs."
+                  : "Calendar changes do not sync. If the meeting is cancelled, revoke this watch. If it moves, revoke this watch, import the updated file and confirm again."}</dd>
               </div>
-            </> : reviewedTiming && <>
-              <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(reviewedTiming.trigger)}</dd></div>
-              {reviewedTiming.output.reportMode === "open_items" ? <div>
+            </> : reviewed && <>
+              <div><dt className="font-medium">Timing</dt><dd className="mt-1">{timing(reviewed.trigger)}</dd></div>
+              {reviewed.output.reportMode === "open_items" ? <div>
                 <dt className="font-medium">Report mode: {reportModes.open_items}</dt>
                 <dd className="mt-1">The digest contains only cited quotes for open items. Orin asks for your decision when status is unclear and stays quiet when none are open.</dd>
               </div> : <div><dt className="font-medium">Allowed responses</dt><dd className="mt-1">Report a finding, ask you a question, or stay quiet.</dd></div>}
               <div>
-                <dt className="font-medium">Private brief permission: {briefPermissions[reviewedTiming.output.briefMode].label}</dt>
+                <dt className="font-medium">Private brief permission: {briefPermissions[reviewed.output.briefMode].label}</dt>
                 <dd className="mt-1 space-y-1">
-                  <p>{briefPermissions[reviewedTiming.output.briefMode].description}</p>
+                  <p>{briefPermissions[reviewed.output.briefMode].description}</p>
                   <p>Orin cannot edit source documents or another watch, or send external messages.</p>
                 </dd>
               </div>
@@ -538,18 +724,13 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
           </dl>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" disabled={setup.state === "saving"} onClick={() => {
-              if (setup.state === "uncertain") {
-                setInstruction("");
-                setTimingDraft({ state: "manual" });
-                setSelected([]);
-                setOutput(defaultOutput);
-                if (setup.review.timing.kind === "meeting") clearMeeting();
-              }
+              if (setup.state === "uncertain") resetForm(setup.review);
               setSetup({ state: "edit" });
               setError("");
-            }}>{setup.state === "uncertain" ? "Close review" : "Edit watch"}</Button>
+            }}>{setup.state === "uncertain" ? "Close review" : reviewed?.kind === "enrollment" ? "Edit enrollment" : "Edit watch"}</Button>
             <Button size="sm" disabled={setup.state === "saving"} onClick={confirm}>
-              {setup.state === "saving" ? "Starting…" : setup.state === "uncertain" ? "Retry confirmation" : "Confirm and start watch"}
+              {setup.state === "saving" ? "Starting…" : setup.state === "uncertain" ? "Retry confirmation"
+                : reviewed?.kind === "enrollment" ? "Confirm and start enrollment" : "Confirm and start watch"}
             </Button>
           </div>
         </div>
@@ -560,6 +741,11 @@ function WatchSetup({ token, onChange }: { token: string; onChange: () => Promis
 
 type PendingWatchChange = Extract<WatchChangeAttempt, { state: "pending" }> & { result: Promise<string> };
 type WatchChange = PendingWatchChange | Extract<WatchChangeAttempt, { state: "settled" }>;
+type RevokeTarget = { watchId: number; enrollmentId?: number };
+
+function includesWatch(target: RevokeTarget, watch: Watch) {
+  return target.enrollmentId === undefined ? target.watchId === watch.id : target.enrollmentId === watch.meeting_enrollment_id;
+}
 
 const pendingWatchChanges = new Map<string, PendingWatchChange>();
 
@@ -569,8 +755,9 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const latestRequest = useRef(0);
-  const [revoking, setRevoking] = useState<number | null>(null);
-  const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
+  const [revoking, setRevoking] = useState<RevokeTarget | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<RevokeTarget | null>(null);
+  const cancelRevoke = useRef<HTMLButtonElement>(null);
   const [openHistory, setOpenHistory] = useState<number | null>(null);
   const [change, setChange] = useState<WatchChange | undefined>(() => pendingWatchChanges.get(ownerKey));
   const [briefApproval, setBriefApproval] = useState<BriefApproval | null>(null);
@@ -590,6 +777,7 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
     }
   }, [token]);
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { if (confirmRevoke) cancelRevoke.current?.focus(); }, [confirmRevoke]);
 
   useEffect(() => {
     if (change?.state !== "pending") return;
@@ -601,12 +789,16 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
     return () => { active = false; };
   }, [change]);
 
-  async function revoke(id: number) {
+  async function revoke(target: RevokeTarget) {
     setNotice("");
-    setRevoking(id);
-    setOpenHistory((open) => open === id ? null : open);
+    setRevoking(target);
+    setOpenHistory((open) => watches.some((watch) => watch.id === open && includesWatch(target, watch)) ? null : open);
     try {
-      await revokeWatch(token, id);
+      if (target.enrollmentId === undefined) await revokeWatch(token, target.watchId);
+      else {
+        await revokeMeetingEnrollment(token, target.enrollmentId);
+        setNotice(`Enrollment #${target.enrollmentId} revoked.`);
+      }
     } catch {
       setNotice("Orin could not confirm revocation. Check the refreshed status before trying again.");
     } finally {
@@ -667,6 +859,13 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
     setBriefApproval({ ...scope, state: "settled", message: text });
   }
 
+  const enrollmentAnchors = new Map<number, Watch>();
+  for (const watch of watches) {
+    if (watch.meeting_enrollment_id === undefined) continue;
+    const anchor = enrollmentAnchors.get(watch.meeting_enrollment_id);
+    if (!anchor || (anchor.revoked_at && !watch.revoked_at)) enrollmentAnchors.set(watch.meeting_enrollment_id, watch);
+  }
+
   return (
     <div className="grid items-start gap-5 xl:grid-cols-2">
       <WatchSetup token={token} onChange={refresh} />
@@ -680,54 +879,90 @@ function WatchList({ ownerKey, token }: { ownerKey: string; token: string }) {
         {loading ? <p role="status" className={`mt-4 ${muted}`}>Loading watches…</p>
           : !error && watches.length === 0 ? <p className={`mt-4 ${muted}`}>No watches yet. Review a new watch to get started.</p>
           : <ul className="mt-3 divide-y divide-gray-200 dark:divide-gray-800">
-            {watches.map((watch) => <li key={watch.id} className="space-y-2 py-4">
-              <p className="text-sm font-semibold whitespace-pre-wrap wrap-anywhere">{watch.instruction}</p>
-              {watch.trigger.kind === "meeting" ? <>
-                <p className={`${muted} wrap-anywhere`}>Meeting: {watch.trigger.title}</p>
-                <p className={muted}>Meeting start <MeetingTime instant={watch.trigger.starts_at} /></p>
-              </> : <p className={muted}>{timing(watch.trigger)}</p>}
-              {watch.report_mode === "open_items" && <p className={muted}>Report mode: {reportModes.open_items}</p>}
-              <p className={`${muted} wrap-anywhere`}>Source IDs {watch.source_document_ids.map((id) => `#${id}`).join(", ")}</p>
-              <p className={muted}>Private brief permission: {watch.trigger.kind === "meeting" ? meetingBriefPermission : briefPermissions[watch.brief_mode].label}</p>
-              {watch.revoked_at ? <p className={muted}>Revoked</p> : <>
-                <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
-                {watch.last_checked_at && <p className={muted}>Last recorded check <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
-                {watch.coverage?.kind === "complete" && <p className={muted}>All selected sources were readable.</p>}
-                {watch.coverage?.kind === "unreadable" && <p className={muted}>
-                  Known unreadable sources: {watch.coverage.document_ids.map((id) => `#${id}`).join(", ")}. No finding was made.
-                </p>}
-                {watch.coverage?.kind === "size_limit" && <p className={muted}>Selected sources exceeded the size limit. No finding was made.</p>}
-                {watch.coverage?.kind === "access_unavailable" && <p className={muted}>Source access is unavailable. No finding was made.</p>}
-                {watch.last_full_coverage_at && watch.last_full_coverage_at !== watch.last_checked_at && <p className={muted}>
-                  All selected sources were last readable at <time dateTime={watch.last_full_coverage_at}>{new Date(watch.last_full_coverage_at).toLocaleString()}</time>
-                </p>}
-                {watch.next_due_at === null ? <p className={muted}>Schedule complete. No more checks.</p>
-                  : <p className={muted}>Next check {watch.trigger.kind === "meeting" ? <MeetingTime instant={watch.next_due_at} />
-                    : <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time>}</p>}
-                <button type="button" className={secondary} disabled={revoking === watch.id}
-                  aria-expanded={openHistory === watch.id} aria-controls={openHistory === watch.id ? `watch-history-${watch.id}` : undefined}
-                  onClick={() => setOpenHistory((open) => open === watch.id ? null : watch.id)}>
-                  {openHistory === watch.id ? "Hide runs" : "View runs"}
-                </button>
-                {openHistory === watch.id && revoking !== watch.id && <WatchHistory token={token} watchId={watch.id} outcomes={outcomes}
-                  change={change}
-                  onAnswer={(taskId, question, value) => answer(watch.id, taskId, question, value)}
-                  onForgetResolution={(resolutionId) => forgetResolution(watch.id, resolutionId)}
-                  briefMode={watch.brief_mode} briefApproval={briefApproval} reportMode={watch.report_mode}
-                  onApproveBrief={(taskId) => void approveBrief(watch.id, taskId)} />}
-                {confirmRevoke === watch.id ? <div className="space-y-2">
-                  <p className={muted}>{watch.brief_mode === "none"
-                    ? "Revoking stops future checks and removes access to previous results."
-                    : "Revoking stops future checks and removes access to previous results and this watch’s private working brief."}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className={secondary} disabled={revoking !== null} onClick={() => setConfirmRevoke(null)}>Keep watch</button>
-                    <button type="button" className={secondary} disabled={revoking !== null} onClick={() => revoke(watch.id)}>
-                      {revoking === watch.id ? "Revoking…" : "Confirm revocation"}
-                    </button>
-                  </div>
-                </div> : <button type="button" className={secondary} disabled={revoking !== null} onClick={() => setConfirmRevoke(watch.id)}>Revoke watch</button>}
-              </>}
-            </li>)}
+            {watches.map((watch) => {
+              const enrollmentId = watch.meeting_enrollment_id;
+              const canRevokeEnrollment = enrollmentId !== undefined && !watch.meeting_enrollment_revoked_at
+                && (!watch.revoked_at || (watch.meeting_enrollment_revoked_at === null && enrollmentAnchors.get(enrollmentId)?.id === watch.id));
+              const historyUnavailable = enrollmentId !== undefined && watch.coverage?.kind === "access_unavailable";
+              const affectedByRevocation = revoking !== null && includesWatch(revoking, watch);
+              const confirming = confirmRevoke?.watchId === watch.id ? confirmRevoke : null;
+              return (
+                <li key={watch.id} className="space-y-2 py-4">
+                  <p className="text-sm font-semibold whitespace-pre-wrap wrap-anywhere">{watch.instruction}</p>
+                  {watch.trigger.kind === "meeting" ? <>
+                    <p className={`${muted} wrap-anywhere`}>Meeting: {watch.trigger.title}</p>
+                    <p className={muted}>Meeting start <MeetingTime instant={watch.trigger.starts_at} /></p>
+                  </> : <p className={muted}>{timing(watch.trigger)}</p>}
+                  {enrollmentId !== undefined && <p className={muted}>
+                    Enrollment #{enrollmentId}
+                    {watch.meeting_enrollment_scope === "series" ? " · Entire listed series"
+                      : watch.meeting_enrollment_scope === "occurrence" ? " · One occurrence" : ""}
+                    {watch.matter_id !== undefined && ` · Matter #${watch.matter_id}`}
+                    {watch.meeting_enrollment_revoked_at && " · Enrollment revoked"}
+                  </p>}
+                  {watch.report_mode === "open_items" && <p className={muted}>Report mode: {reportModes.open_items}</p>}
+                  <p className={`${muted} wrap-anywhere`}>Source IDs {watch.source_document_ids.map((id) => `#${id}`).join(", ")}</p>
+                  <p className={muted}>Private brief permission: {watch.trigger.kind === "meeting" ? meetingBriefPermission : briefPermissions[watch.brief_mode].label}</p>
+                  {watch.revoked_at ? <p className={muted}>Revoked</p> : <>
+                    <p className={muted}>{watch.last_outcome ? outcomes[watch.last_outcome] ?? "Status unavailable" : "Not checked yet"}</p>
+                    {watch.last_checked_at && <p className={muted}>Last recorded check <time dateTime={watch.last_checked_at}>{new Date(watch.last_checked_at).toLocaleString()}</time></p>}
+                    {watch.coverage?.kind === "complete" && <p className={muted}>All selected sources were readable.</p>}
+                    {watch.coverage?.kind === "unreadable" && <p className={muted}>
+                      Known unreadable sources: {watch.coverage.document_ids.map((id) => `#${id}`).join(", ")}. No finding was made.
+                    </p>}
+                    {watch.coverage?.kind === "size_limit" && <p className={muted}>Selected sources exceeded the size limit. No finding was made.</p>}
+                    {watch.coverage?.kind === "access_unavailable" && <p className={muted}>{historyUnavailable
+                      ? "Matter grant or source access is unavailable. Previous results are unavailable and this occurrence will not run again."
+                      : "Source access is unavailable. No finding was made."}</p>}
+                    {watch.last_full_coverage_at && watch.last_full_coverage_at !== watch.last_checked_at && <p className={muted}>
+                      All selected sources were last readable at <time dateTime={watch.last_full_coverage_at}>{new Date(watch.last_full_coverage_at).toLocaleString()}</time>
+                    </p>}
+                    {!historyUnavailable && (watch.next_due_at === null ? <p className={muted}>Schedule complete. No more checks.</p>
+                      : <p className={muted}>Next check {watch.trigger.kind === "meeting" ? <MeetingTime instant={watch.next_due_at} />
+                        : <time dateTime={watch.next_due_at}>{new Date(watch.next_due_at).toLocaleString()}</time>}</p>)}
+                    {!historyUnavailable && <button type="button" className={secondary} disabled={affectedByRevocation}
+                      aria-expanded={openHistory === watch.id} aria-controls={openHistory === watch.id ? `watch-history-${watch.id}` : undefined}
+                      onClick={() => setOpenHistory((open) => open === watch.id ? null : watch.id)}>
+                      {openHistory === watch.id ? "Hide runs" : "View runs"}
+                    </button>}
+                    {!historyUnavailable && openHistory === watch.id && !affectedByRevocation && <WatchHistory token={token} watchId={watch.id} outcomes={outcomes}
+                      change={change}
+                      onAnswer={(taskId, question, value) => answer(watch.id, taskId, question, value)}
+                      onForgetResolution={(resolutionId) => forgetResolution(watch.id, resolutionId)}
+                      briefMode={watch.brief_mode} briefApproval={briefApproval} reportMode={watch.report_mode}
+                      onApproveBrief={(taskId) => void approveBrief(watch.id, taskId)} />}
+                  </>}
+                  {confirming ? <div className="space-y-2" role="group" aria-labelledby={`watch-revoke-${watch.id}`}>
+                    <p id={`watch-revoke-${watch.id}`} className={muted}>{confirming.enrollmentId !== undefined
+                      ? `Revoking enrollment #${confirming.enrollmentId} stops every occurrence in this enrollment and removes access to their previous results and private briefs. Other enrollments are unchanged.`
+                      : enrollmentId !== undefined
+                        ? "Revoking just this occurrence stops its checks and removes access to its previous results and private brief. Other occurrences are unchanged."
+                        : watch.brief_mode === "none"
+                          ? "Revoking stops future checks and removes access to previous results."
+                          : "Revoking stops future checks and removes access to previous results and this watch’s private working brief."}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button ref={cancelRevoke} type="button" className={secondary} disabled={revoking !== null} onClick={() => setConfirmRevoke(null)}>
+                        {enrollmentId === undefined ? "Keep watch" : "Cancel"}
+                      </button>
+                      <button type="button" className={secondary} disabled={revoking !== null} onClick={() => void revoke(confirming)}>
+                        {revoking?.watchId === watch.id ? "Revoking…" : confirming.enrollmentId !== undefined ? "Confirm whole enrollment revocation"
+                          : enrollmentId !== undefined ? "Confirm occurrence revocation" : "Confirm revocation"}
+                      </button>
+                    </div>
+                  </div> : (!watch.revoked_at || canRevokeEnrollment) && <div className="flex flex-wrap gap-2">
+                    {!watch.revoked_at && <button type="button" className={secondary} disabled={revoking !== null}
+                      onClick={() => setConfirmRevoke({ watchId: watch.id })}>
+                      {enrollmentId === undefined ? "Revoke watch" : "Revoke just this occurrence"}
+                    </button>}
+                    {canRevokeEnrollment && <button type="button" className={secondary} disabled={revoking !== null}
+                      aria-label={`Revoke whole enrollment #${enrollmentId}`}
+                      onClick={() => setConfirmRevoke({ watchId: watch.id, enrollmentId })}>
+                      Revoke whole enrollment
+                    </button>}
+                  </div>}
+                </li>
+              );
+            })}
           </ul>}
       </section>
     </div>

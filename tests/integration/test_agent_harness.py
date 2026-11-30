@@ -1212,6 +1212,217 @@ def _meeting_definition(preview, document_id, **overrides):
     }
 
 
+def test_recurring_meeting_preview_lists_exact_future_starts_without_activating(agent_app):
+    client, owner, _, _, _ = agent_app
+    first = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0)
+    calendar = _meeting_file(first.strftime("%Y%m%dT%H%M%SZ"), extra="RRULE:FREQ=WEEKLY;COUNT=3")
+    preview = _meeting_preview(client, owner, calendar)
+    assert preview.status_code == 200, preview.json
+    assert [datetime.fromisoformat(value) for value in preview.json["event"]["occurrence_starts_at"]] == [
+        first, first + timedelta(days=7), first + timedelta(days=14),
+    ]
+    assert client.get("/api/v1/watches", headers=owner).json == {"watches": []}
+
+
+def test_recurring_meeting_preserves_local_time_across_dst_or_refuses_a_gap(agent_app):
+    client, owner, _, _, _ = agent_app
+    march = datetime(datetime.now(timezone.utc).year + 1, 3, 1, 9)
+    first_sunday = march + timedelta(days=(6 - march.weekday()) % 7)
+    rule = "RRULE:COUNT=2;FREQ=WEEKLY"
+
+    def preview(start, recurrence):
+        return _meeting_preview(client, owner, _meeting_file(
+            start.strftime("%Y%m%dT%H%M%S"), extra=recurrence, start_params=";TZID=America/New_York",
+        ))
+
+    valid = preview(first_sunday, rule)
+    assert valid.status_code == 200, valid.json
+    assert [datetime.fromisoformat(date).hour for date in valid.json["event"]["occurrence_starts_at"]] == [14, 13]
+    assert preview(first_sunday.replace(hour=2, minute=30), rule).status_code == 400
+    assert preview(first_sunday, rule + ";BYDAY=SU").status_code == 400
+    assert preview(first_sunday, "RRULE:FREQ=WEEKLY;COUNT=53").status_code == 400
+
+
+def _recurring_body(preview, matter_id, grant_id, selection="series", instruction=MEETING_BRIEF):
+    return {
+        "event_token": preview["event_token"], "selection": selection,
+        "matter_id": matter_id, "grant_id": grant_id, "instruction": instruction,
+        "lead_minutes": 2, "confirmed": True,
+    }
+
+
+def _owner_matter(agent_app):
+    from sqlalchemy import select
+
+    client, owner, _, doc, _ = agent_app
+    with client.application.app_context():
+        owner_id = db.session.scalar(select(User.id).where(User.email == "owner@example.test"))
+    matter_id = _create_matter(client, owner, "Fictional recurring filing", [doc])
+    return matter_id, _grant_matter(client, owner, matter_id, owner_id), owner_id
+
+
+def test_recurring_meeting_confirmation_remembers_only_the_series_choice(agent_app):
+    client, owner, peer, doc, _ = agent_app
+    matter_id, grant_id, _ = _owner_matter(agent_app)
+    watches = "/api/v1/watches"
+    enrollment = f"{watches}/meeting-enrollments"
+    start = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(microsecond=0)
+    raw = _meeting_file(start.strftime("%Y%m%dT%H%M%SZ"), extra="RRULE:FREQ=WEEKLY;COUNT=3")
+    preview = _meeting_preview(client, owner, raw).json
+    dates = preview["event"]["occurrence_starts_at"]
+    assert preview.get("remembered_matter_id") is None
+    solo = _recurring_body(preview, matter_id, grant_id, {"starts_at": dates[1]})
+    key = str(uuid4())
+    one_headers = {**owner, "Idempotency-Key": key}
+    assert client.post(enrollment, headers=one_headers, json={**solo, "confirmed": False}).status_code == 400
+    assert client.post(enrollment, headers=one_headers, json={
+        **solo, "selection": {"starts_at": start.isoformat().replace("+00:00", "Z")},
+    }).status_code == 400
+    assert client.post(enrollment, headers={**peer, "Idempotency-Key": key}, json=solo).status_code == 400
+    assert client.post(watches, headers=owner, json=_meeting_definition(preview, doc)).status_code == 400
+    single = client.post(enrollment, headers=one_headers, json=solo)
+    assert single.status_code == 201, single.json
+    assert len(single.json["watch_ids"]) == 1
+    assert client.get(f"{enrollment}/{key}", headers=owner).json == single.json
+    assert client.get(f"{enrollment}/{key}", headers=peer).status_code == 404
+    assert _meeting_preview(client, owner, raw).json.get("remembered_matter_id") is None
+    one, = client.get(watches, headers=owner).json["watches"]
+    assert one["source_document_ids"] == [doc] and one["trigger"]["starts_at"] == dates[1]
+
+    body = _recurring_body(preview, matter_id, grant_id)
+    series_headers = {**owner, "Idempotency-Key": str(uuid4())}
+    assert client.post(enrollment, headers=series_headers, json=body).status_code == 409
+    assert client.post(f"{enrollment}/{single.json['id']}/revoke", headers=owner).status_code == 204
+
+    barrier = threading.Barrier(2)
+
+    def confirm(_):
+        barrier.wait(timeout=3)
+        return client.application.test_client().post(enrollment, headers=series_headers, json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(confirm, range(2))
+    assert sorted((first.status_code, second.status_code)) == [200, 201]
+    assert first.json == second.json and len(first.json["watch_ids"]) == 3
+    assert _meeting_preview(client, owner, raw).json.get("remembered_matter_id") == matter_id
+    assert _meeting_preview(client, peer, raw).json.get("remembered_matter_id") is None
+    active = [row for row in client.get(watches, headers=owner).json["watches"] if not row["revoked_at"]]
+    assert {row["trigger"]["starts_at"] for row in active} == set(dates)
+    assert all(row["source_document_ids"] == [doc] for row in active)
+    assert client.post(enrollment, headers=series_headers, json={**body, "lead_minutes": 3}).status_code == 409
+    assert client.post(f"{enrollment}/{first.json['id']}/revoke", headers=peer).status_code == 404
+    assert client.post(f"{enrollment}/{first.json['id']}/revoke", headers=owner).status_code == 204
+    assert all(row["revoked_at"] for row in client.get(watches, headers=owner).json["watches"])
+    replay = client.post(enrollment, headers=series_headers, json=body)
+    assert replay.status_code == 200 and replay.json == first.json
+
+
+def test_recurring_meeting_renewal_remembers_matter_without_revoking_finished_briefs(agent_app, provider):
+    from orin.app.agent.provider import Provider
+    from orin.app.agent.worker import work_one
+    from orin.app.watches.models import Watch
+    from orin.app.watches.worker import _work_once
+
+    client, owner, _, doc, _ = agent_app
+    matter_id, grant_id, _ = _owner_matter(agent_app)
+    watches = "/api/v1/watches"
+    enrollments = f"{watches}/meeting-enrollments"
+    first = (datetime.now(timezone.utc) + timedelta(seconds=95)).replace(microsecond=0)
+
+    def preview(start):
+        raw = _meeting_file(start.strftime("%Y%m%dT%H%M%SZ"), extra="RRULE:FREQ=WEEKLY;COUNT=2")
+        result = _meeting_preview(client, owner, raw)
+        assert result.status_code == 200, result.json
+        return result.json
+
+    def confirm(draft):
+        return client.post(enrollments, headers={**owner, "Idempotency-Key": str(uuid4())},
+                           json=_recurring_body(draft, matter_id, grant_id))
+
+    original = confirm(preview(first))
+    assert original.status_code == 201, original.json
+    earlier, later = original.json["watch_ids"]
+    renewed = preview(first + timedelta(weeks=2))
+    assert renewed["remembered_matter_id"] == matter_id
+    assert confirm(renewed).status_code == 409
+    assert client.patch(f"/api/v1/documents/{doc}", headers=owner, json={
+        "review_notes": PREVIOUS_DECISION,
+    }).status_code == 200
+    with client.application.app_context():
+        assert _work_once()
+        assert work_one(Provider.from_environment())
+    history = f"{watches}/{earlier}/runs"
+    finished, = client.get(history, headers=owner).json["runs"]
+    assert finished["report"] == PREVIOUS_DECISION and finished["brief_action"]["current"]
+    with client.application.app_context(), db.session.begin():
+        for watch_id in (earlier, later):
+            watch = db.session.get(Watch, watch_id)
+            ended = datetime.now(timezone.utc) - timedelta(days=1)
+            watch.trigger = {**watch.trigger, "starts_at": ended.isoformat()}
+            watch.next_due_at = None
+
+    replacement = confirm(renewed)
+    assert replacement.status_code == 201, replacement.json
+    assert set(replacement.json["watch_ids"]).isdisjoint((earlier, later))
+    assert client.get(history, headers=owner).json["runs"] == [finished]
+    assert all(row["revoked_at"] is None for row in client.get(watches, headers=owner).json["watches"])
+
+
+def test_recurring_meeting_grant_revocation_fences_an_inflight_brief_and_later_occurrences(agent_app, provider):
+    from orin.app.agent.provider import Provider
+    from orin.app.agent.worker import work_one
+    from orin.app.watches.worker import _work_once
+
+    client, owner, _, doc, _ = agent_app
+    matter_id, grant_id, owner_id = _owner_matter(agent_app)
+    requests, in_flight, release = provider
+    watches = "/api/v1/watches"
+    start = (datetime.now(timezone.utc) + timedelta(seconds=95)).replace(microsecond=0)
+    raw = _meeting_file(start.strftime("%Y%m%dT%H%M%SZ"), extra="RRULE:FREQ=WEEKLY;COUNT=2")
+    preview = _meeting_preview(client, owner, raw).json
+    body = _recurring_body(preview, matter_id, grant_id, instruction=HELD_MEETING_BRIEF)
+    created = client.post(f"{watches}/meeting-enrollments", headers={
+        **owner, "Idempotency-Key": str(uuid4()),
+    }, json=body)
+    assert created.status_code == 201, created.json
+    today, later = created.json["watch_ids"]
+    assert client.patch(f"/api/v1/documents/{doc}", headers=owner, json={
+        "review_notes": PREVIOUS_DECISION,
+    }).status_code == 200
+    with client.application.app_context():
+        assert _work_once()
+    assert client.get(f"{watches}/{later}/runs", headers=owner).json["runs"] == []
+    run, = client.get(f"{watches}/{today}/runs", headers=owner).json["runs"]
+    assert datetime.fromisoformat(run["scheduled_for"]) == start - timedelta(minutes=2)
+
+    def complete_pending():
+        with client.application.app_context():
+            return work_one(Provider.from_environment())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(complete_pending)
+        try:
+            assert in_flight.wait(5)
+            url = f"/api/v1/matters/{matter_id}/grants/{grant_id}/revoke"
+            assert client.post(url, headers=owner).status_code == 204
+            rows = client.get(watches, headers=owner).json["watches"]
+            assert all(row["next_due_at"] is None and row["coverage"] == {"kind": "access_unavailable"} for row in rows)
+            admitted_calls = len(requests)
+        finally:
+            release.set()
+        assert future.result(timeout=5)
+    task_url = f"{TASKS}/{run['task_id']}"
+    invalid = client.get(task_url, headers=owner).json
+    assert invalid["state"] == "blocked" and invalid["outcome"] == "source_access_changed"
+    assert invalid["result"]["citations"] == [] and PREVIOUS_DECISION not in invalid["result"]["text"]
+    assert _grant_matter(client, owner, matter_id, owner_id) != grant_id
+    invalid = client.get(task_url, headers=owner).json
+    assert invalid["state"] == "blocked" and invalid["result"]["citations"] == []
+    assert _meeting_preview(client, owner, raw).json.get("remembered_matter_id") is None
+    assert not complete_pending()
+    assert len(requests) == admitted_calls
+
+
 def test_meeting_import_does_not_start_watch_and_confirmation_dedupes_uid(agent_app):
     client, owner, peer, doc, _ = agent_app
     url = "/api/v1/watches"
