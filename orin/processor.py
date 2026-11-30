@@ -1,4 +1,5 @@
 """Main document processor orchestrating extraction, classification, and organization."""
+import hashlib
 import json
 import logging
 import os
@@ -12,6 +13,11 @@ from typing import Any, Dict, List, Optional
 from .config import Config
 from .intake import DocumentIntake, DocumentRecord
 from .utils import clean_vendor_for_filename, get_unique_filename, resolve_filename_conflict, setup_directories
+
+
+def _sha256(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class DocumentProcessor:
@@ -60,14 +66,15 @@ class DocumentProcessor:
                     os.makedirs(os.path.join(vendor_path, name), exist_ok=True)
 
             for root, dirs, files in os.walk(vendor_path):
-                if create_subfolders and root == vendor_path:
+                at_vendor_root = root == vendor_path
+                if at_vendor_root:
                     dirs[:] = [name for name in dirs if name not in output_dirs]
                 for file in files:
                     file_path = os.path.join(root, file)
                     file_ext = os.path.splitext(file)[1].lower()
                     if file_ext in self.cfg.SUPPORTED_EXTENSIONS:
                         try:
-                            if not create_subfolders and self._is_filed_output(file_path):
+                            if at_vendor_root and self._is_filed_output(file_path):
                                 continue
                             self._process_single_file(
                                 file_path, vendor_folder, vendor_path,
@@ -79,17 +86,17 @@ class DocumentProcessor:
 
     @staticmethod
     def _is_filed_output(path):
-        """In a flat vendor folder, a matching sidecar distinguishes output from new input."""
+        """A sidecar recording this name and content marks the file as already filed."""
         sidecar = f"{os.path.splitext(path)[0]}.metadata.json"
         try:
             with open(sidecar, encoding="utf-8") as stream:
                 metadata = json.load(stream)
-        except (FileNotFoundError, ValueError):
+        except (OSError, ValueError):
             return False
         return (
             isinstance(metadata, dict)
             and metadata.get("original_filename") == os.path.basename(path)
-            and metadata.get("file_modified_timestamp") == datetime.fromtimestamp(os.stat(path).st_mtime).isoformat()
+            and metadata.get("content_sha256") == _sha256(path)
         )
 
     def _get_unique_id(self, vendor_name, doc_type):
@@ -171,6 +178,7 @@ class DocumentProcessor:
                 'new_filename': new_filename,
                 'file_created_timestamp': datetime.fromtimestamp(file_stat.st_ctime).isoformat(),
                 'file_modified_timestamp': datetime.fromtimestamp(file_stat.st_mtime).isoformat(),
+                'content_sha256': _sha256(file_path),
                 'metadata_created_timestamp': datetime.now().isoformat(),
                 'metadata_location': metadata_file,
                 'tracking_id': f"{record.vendor}_{record.doc_type}_{hash(file_path) % 10000:04d}",

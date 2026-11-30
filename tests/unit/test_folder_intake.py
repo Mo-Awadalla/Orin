@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -30,3 +31,53 @@ def test_folder_run_files_each_original_once_and_unchanged_rerun_is_idle(tmp_pat
     assert restarted.results["successful"] == []
     assert {p: p.read_bytes() for p in vendor.rglob("*.txt")} == published
     assert registry.read_bytes() == before
+
+
+@pytest.mark.parametrize("first, then", [(False, True), (True, False)])
+def test_switching_layout_does_not_refile_filed_documents(tmp_path, first, then):
+    vendor = tmp_path / "Meridian"
+    vendor.mkdir()
+    (vendor / "sow.txt").write_text("Statement of Work\nFictional pump inspection.")
+    first_run = DocumentProcessor(str(tmp_path))
+    first_run.process_contracts_enhanced(create_subfolders=first)
+    published = {p: p.read_bytes() for p in vendor.rglob("*.txt")}
+    registry = tmp_path / first_run.cfg.REGISTRY_FILE_NAME
+    before = registry.read_bytes()
+
+    rerun = DocumentProcessor(str(tmp_path))
+    rerun.process_contracts_enhanced(create_subfolders=then)
+
+    assert rerun.results["successful"] == []
+    assert {p: p.read_bytes() for p in vendor.rglob("*.txt")} == published
+    assert registry.read_bytes() == before
+
+
+def test_changed_output_is_imported_even_when_its_mtime_is_preserved(tmp_path):
+    vendor = tmp_path / "Meridian"
+    vendor.mkdir()
+    (vendor / "sow.txt").write_text("Statement of Work\nFictional pump inspection.")
+    first = DocumentProcessor(str(tmp_path))
+    first.process_contracts_enhanced(create_subfolders=False)
+    output = Path(first.results["successful"][0]["new_path"])
+    stat = output.stat()
+    output.write_text("Non-Disclosure Agreement\nFictional supplier obligations.")
+    os.utime(output, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    rerun = DocumentProcessor(str(tmp_path))
+    rerun.process_contracts_enhanced(create_subfolders=False)
+
+    assert [Path(row["original"]) for row in rerun.results["successful"]] == [output]
+
+
+@pytest.mark.parametrize("subfolders", [True, False])
+def test_directory_at_sidecar_path_does_not_reject_source(tmp_path, subfolders):
+    vendor = tmp_path / "Meridian"
+    (vendor / "source.metadata.json").mkdir(parents=True)
+    source = vendor / "source.txt"
+    source.write_text("Statement of Work\nFictional pump inspection.")
+    processor = DocumentProcessor(str(tmp_path))
+
+    processor.process_contracts_enhanced(create_subfolders=subfolders)
+
+    assert processor.results["errors"] == []
+    assert [Path(row["original"]) for row in processor.results["successful"]] == [source]
