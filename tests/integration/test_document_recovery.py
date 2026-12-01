@@ -281,7 +281,7 @@ def test_reconcile_distinguishes_unowned_ended_missing_and_unreadable(recovery):
     app, queue = recovery
     old = datetime.now(timezone.utc) - timedelta(minutes=10)
     rows = {}
-    for state in ("registered", "orphaned", "ended", "absent", "scheduled"):
+    for state in ("registered", "orphaned", "ended", "absent", "scheduled", "finished"):
         job = new_job()
         delivery = enqueue_rq(job.id)
         queue.remove(delivery)
@@ -289,7 +289,8 @@ def test_reconcile_distinguishes_unowned_ended_missing_and_unreadable(recovery):
             delivery.delete()
         else:
             delivery.set_status({"registered": JobStatus.FAILED, "orphaned": JobStatus.STARTED,
-                                 "ended": JobStatus.FAILED, "scheduled": JobStatus.SCHEDULED}[state])
+                                 "ended": JobStatus.FAILED, "scheduled": JobStatus.SCHEDULED,
+                                 "finished": JobStatus.FINISHED}[state])
             if state == "registered":
                 with queue.connection.pipeline() as pipe:
                     Execution.create(delivery, 60, pipe)
@@ -308,8 +309,9 @@ def test_reconcile_distinguishes_unowned_ended_missing_and_unreadable(recovery):
         assert (job.status, job.lease_token) == (Status.PROCESSING, state)
     app.config["REDIS_URL"] = good_url
     reconcile_jobs()
-    for state in ("registered", "orphaned", "scheduled"):
+    for state in ("registered", "orphaned", "scheduled", "finished"):
         assert (rows[state].status, rows[state].lease_token) == (Status.PROCESSING, state)
+        assert rows[state].document.status == DocumentStatus.PROCESSING
     assert rows["ended"].status == Status.FAILED and rows["ended"].document.status == DocumentStatus.FAILED
     assert rows["absent"].status == Status.QUEUED and rows["absent"].lease_token is None
     assert queue.job_ids == [rows["absent"].rq_job_id]

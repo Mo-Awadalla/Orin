@@ -38,12 +38,14 @@ class Broker(enum.Enum):
     SCHEDULED = "scheduled"    # a native retry is waiting for its interval
     RUNNING = "running"        # a registered execution; RQ maintenance reclaims it on expiry
     ABSENT = "absent"          # no record: a dispatch is owed
-    ENDED = "ended"            # RQ reported a terminal state without a registered execution
+    ENDED = "ended"            # failed, stopped, or canceled without a registered execution
+    FINISHED = "finished"      # RQ success cannot establish which SQL attempt finished
     ORPHANED = "orphaned"      # started without a registered execution, or another unowned status
     UNREADABLE = "unreadable"  # Redis failed; nothing is known
 
 
 LIVE_BROKER = {Broker.READY, Broker.SCHEDULED, Broker.RUNNING}
+ENDED_UNCLAIMED_DELIVERY = {Broker.ENDED, Broker.FINISHED}
 
 
 def utcnow():
@@ -123,6 +125,8 @@ def _broker_state(connection, rq_id):
         return Broker.UNREADABLE
     if registered:
         return Broker.RUNNING
+    if status == JobStatus.FINISHED:
+        return Broker.FINISHED
     return Broker.ORPHANED if status == JobStatus.STARTED else Broker.ENDED
 
 
@@ -201,7 +205,7 @@ def _fail_undelivered(job_id, connection, now):
     if job is None:
         return False
     rq_id = job.rq_job_id or rq_job_id(job_id)
-    if _broker_state(connection, rq_id) is not Broker.ENDED:
+    if _broker_state(connection, rq_id) not in ENDED_UNCLAIMED_DELIVERY:
         db.session.rollback()
         return False
     document = _lock_document(job.document_id)
@@ -251,7 +255,7 @@ def _release_retry(job_id, attempts, connection, now):
 def _count_unresolved(job_id, rq_id, status, broker, counts):
     if broker is Broker.UNREADABLE:
         counts["broker_unavailable"] += 1
-    elif broker is Broker.ORPHANED:
+    elif broker in (Broker.ORPHANED, Broker.FINISHED):
         counts["orphaned"] += 1
         _event("job_broker_orphaned", job_id=job_id, rq_job_id=rq_id, status=status.value)
     else:
@@ -288,7 +292,7 @@ def reconcile_jobs():
             if backend != "rq":
                 continue
             broker = _broker_state(connection, rq_id)
-            if broker is Broker.ENDED:
+            if broker in ENDED_UNCLAIMED_DELIVERY:
                 counts["delivery_failed"] += _fail_undelivered(job_id, connection, now)
             elif status == DocumentJobStatus.RETRY_SCHEDULED and broker in (Broker.READY, Broker.ABSENT):
                 released = _release_retry(job_id, attempts, connection, now)
