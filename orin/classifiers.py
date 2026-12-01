@@ -129,7 +129,8 @@ class DocumentStatusClassifier:
         return analysis
 
     def analyze_signatures(
-        self, content, file_path=None, *, page_session: Optional[PDFPageSession] = None
+        self, content, file_path=None, *, page_session: Optional[PDFPageSession] = None,
+        text_truncated: bool = False,
     ) -> tuple[str, Dict[str, Any]]:
         """Compute execution status and published evidence from one signature pass."""
         if page_session is not None:
@@ -140,16 +141,21 @@ class DocumentStatusClassifier:
                     return self._analyze_signatures(content, pages)
             except UnreadablePDF:
                 return self._analyze_signatures("")
-        return self._analyze_signatures(content)
+        return self._analyze_signatures(content, text_truncated=text_truncated)
 
-    def _analyze_signatures(self, content, pages: Optional[PDFPageSession] = None) -> tuple[str, Dict[str, Any]]:
+    def _analyze_signatures(
+        self, content, pages: Optional[PDFPageSession] = None, *, text_truncated: bool = False
+    ) -> tuple[str, Dict[str, Any]]:
         cfg = Config.get()
         findings = []
         signed = []
         inspected = []
         unsearched = 0
         if pages is None:
-            signed = electronic_signatures(content or "")
+            text = content or ""
+            if text_truncated:
+                text = text.rpartition("\n")[0]
+            signed = electronic_signatures(text)
         else:
             first = max(1, pages.page_count - cfg.SIGNATURE_PAGES + 1)
             page_text = {}
@@ -178,7 +184,9 @@ class DocumentStatusClassifier:
         visual = [d for state, _, d in findings if state == "confirmed"]
         unresolved = [{**d, "reason": reason} for state, reason, d in findings if state == "unresolved"]
         signatures = list(dict.fromkeys(signed))
-        final = bool(signatures) or (bool(visual) and len(visual) >= cfg.MIN_VISUAL_SIGNATURES_FOR_FINAL)
+        final = not text_truncated and (
+            bool(signatures) or (bool(visual) and len(visual) >= cfg.MIN_VISUAL_SIGNATURES_FOR_FINAL)
+        )
         limit = cfg.MAX_SIGNATURES_LOGGED
         published = visual[:limit]
         if published and len(visual) > limit:
@@ -204,8 +212,9 @@ class DocumentStatusClassifier:
             "rejected_count": len(findings) - len(visual) - len(unresolved),
             "visual_pages_inspected": inspected,
             "unsearched_page_count": unsearched,
+            "text_truncated": text_truncated,
             "confidence": confidence,
-            "review_required": not final and bool(visual or unresolved or unsearched),
+            "review_required": text_truncated or (not final and bool(visual or unresolved or unsearched)),
             "is_final": final,
             "detection_source": "rfdetr" if visual else "regex" if signatures else "none",
         }

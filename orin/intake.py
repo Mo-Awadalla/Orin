@@ -94,15 +94,18 @@ class DocumentIntake:
                 if file_path.lower().endswith(".pdf") else nullcontext()
             )
             with pdf_session as pages:
-                text_content, region_found, pages_read = self.smart_reader.read(file_path, page_session=pages)
-                first_page = pages.text(1) if pages and pages_read > 1 else None
+                preview = self.smart_reader.read(file_path, page_session=pages)
+                text_content = preview.text
+                first_page = pages.text(1) if pages and preview.pages_read > 1 else None
                 type_evidence = attribute_type(text_content, first_page=first_page)
                 # Attribute parties before signature scanning can evict the opening pages.
-                layouts = (pages.layout_words(n) for n in range(1, pages_read + 1)) if pages else ()
+                layouts = (pages.layout_words(n) for n in range(1, preview.pages_read + 1)) if pages else ()
                 attribution = attribute_vendor(text_content, layouts)
-                status, sig_analysis = self.status_classifier.analyze_signatures(text_content, page_session=pages)
-            if pages_read:
-                logging.debug("SmartReader consumed %s page(s) (region_found=%s)", pages_read, region_found)
+                status, sig_analysis = self.status_classifier.analyze_signatures(
+                    text_content, page_session=pages, text_truncated=preview.text_truncated,
+                )
+            if preview.pages_read:
+                logging.debug("SmartReader consumed %s page(s) (region_found=%s)", preview.pages_read, preview.region_found)
 
             vendor_name = self._master_spelling(attribution.vendor) if attribution.state is Evidence.GROUNDED else ""
             vendor_evidence = attribution.trace()
