@@ -239,6 +239,40 @@ def test_duplicate_attempt_numbers_do_not_complete_the_history():
     assert qualify_concurrency([job], [11], 1, "6fa4900")["status"] == "unverifiable"
 
 
+def test_reverse_retry_chronology_cannot_supply_a_completed_overlap():
+    jobs = [
+        _job(
+            11,
+            _attempt("worker-a", _time(8), _time(10), status="retry_scheduled"),
+            _attempt("worker-b", _time(0), _time(3), number=2),
+        ),
+        _job(12, _attempt("worker-c", _time(1), _time(5))),
+    ]
+
+    proof = qualify_concurrency(jobs, [11, 12], 2, "6fa4900")
+
+    assert proof["status"] == "unverifiable"
+    assert proof["reason"] == "invalid_attempt_chronology"
+    assert proof["witness"] is None
+
+
+@pytest.mark.parametrize("earlier_failure", [False, True])
+def test_attempt_statuses_must_agree_with_the_terminal_job(earlier_failure):
+    previous = _attempt("worker-a", _time(0), _time(1), status="failed")
+    if earlier_failure:
+        job = _job(11, previous, _attempt("worker-a", _time(1), _time(3), number=2))
+    else:
+        previous["status"] = "retry_scheduled"
+        job = _job(11, previous)
+        job["status"] = "failed"
+    jobs = [job, _job(12, _attempt("worker-b", _time(0), _time(3)))]
+
+    proof = qualify_concurrency(jobs, [11, 12], 1, "6fa4900")
+
+    assert proof["status"] == "unverifiable"
+    assert proof["reason"] == "invalid_attempt_status"
+
+
 @pytest.mark.parametrize("submitted_ids", [[11, 12], [11, 11]], ids=["wrong-job", "duplicate-receipt"])
 def test_only_distinct_submitted_jobs_can_qualify_the_batch(submitted_ids):
     job = _job(11, _attempt("worker-a", _time(0), _time(2)))

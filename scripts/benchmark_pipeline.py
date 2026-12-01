@@ -47,18 +47,25 @@ def _attempt_intervals(job):
     if not isinstance(history, list) or type(count) is not int or count < 1 or len(history) != count:
         raise ValueError("invalid_attempt_history")
 
-    seen = set()
-    for attempt in history:
+    previous_finish = None
+    for expected_number, attempt in enumerate(history, 1):
         if not isinstance(attempt, dict):
             raise ValueError("invalid_attempt_history")
         number = attempt.get("attempt_number")
-        if type(number) is not int or not 1 <= number <= count or number in seen:
+        if type(number) is not int or number != expected_number:
             raise ValueError("invalid_attempt_number")
-        seen.add(number)
         status = attempt.get("status")
         if not isinstance(status, str) or status not in ATTEMPT_STATUSES:
             raise ValueError("invalid_attempt_status")
-        if (status == "completed") != (number == count and job["status"] == "completed"):
+        if number < count:
+            allowed = status in ("retry_scheduled", "abandoned")
+        elif job["status"] == "completed":
+            allowed = status == "completed"
+        else:
+            allowed = status in ("failed", "abandoned")
+            if job.get("failure_kind") == "delivery_failed":
+                allowed |= status == "retry_scheduled"
+        if not allowed:
             raise ValueError("invalid_attempt_status")
         worker = attempt.get("worker")
         if not isinstance(worker, str) or not worker or worker != worker.strip():
@@ -70,6 +77,9 @@ def _attempt_intervals(job):
             raise ValueError("invalid_attempt_endpoints") from exc
         if finished < started:
             raise ValueError("invalid_attempt_endpoints")
+        if previous_finish is not None and started < previous_finish:
+            raise ValueError("invalid_attempt_chronology")
+        previous_finish = finished
         yield AttemptInterval(job["id"], number, worker, status, started, finished)
 
 
