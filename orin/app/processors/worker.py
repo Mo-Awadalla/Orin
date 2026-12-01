@@ -424,7 +424,7 @@ def _analyze_and_publish(job, doc, lease_token):
     doc.document_type = record.doc_type
     doc.execution_status = record.status
     doc.vendor = record.vendor or "Unknown"
-    doc.retention_category = _determine_retention(record.doc_type, record.date_metadata)
+    doc.retention_category = record.retention_category(Config.get())
     if record.date_metadata.get("effective_date"):
         doc.effective_date = datetime.strptime(record.date_metadata["effective_date"], "%Y-%m-%d").date()
     if record.date_metadata.get("expiration_date"):
@@ -437,11 +437,11 @@ def _analyze_and_publish(job, doc, lease_token):
     doc.metadata_json = {
         "document_type": record.doc_type, "execution_status": record.status, "vendor": record.vendor,
         "date_str": record.date_str, "date_metadata": record.date_metadata,
-        "vendor_evidence": record.vendor_evidence,
+        "type_evidence": record.type_evidence.trace(), "vendor_evidence": record.vendor_evidence,
         "signature_analysis": record.signature_analysis, "retention_category": doc.retention_category,
     }
     doc.generated_filename = filename
-    if not record.vendor or record.signature_analysis.get("review_required"):
+    if record.requires_review:
         doc.review_status = ReviewStatus.NEEDS_REVIEW
 
     # A job-scoped staging file makes a partially-written artifact unpublishable.
@@ -504,7 +504,3 @@ def _mark_terminal(job_id, code, message):
         doc.status = DocumentStatus.FAILED
         doc.error_message = message[:500]
     db.session.commit()
-
-
-def _determine_retention(doc_type, date_metadata):
-    return Config.get().get_retention_category(doc_type, bool(date_metadata.get("expiration_date")))
