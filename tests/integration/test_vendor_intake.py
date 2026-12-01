@@ -2,7 +2,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from orin.config import Config
 from orin.extractors import TextExtractor
 from orin.intake import DocumentIntake
 
@@ -40,21 +39,17 @@ def _write_pdf(path, items):
 
 
 @pytest.fixture
-def intake(monkeypatch):
-    monkeypatch.setattr(Config, "_instance", Config(SMALL_LM_ENABLED=True))
-    lm = MagicMock()
-    lm.is_available.return_value = True
+def intake():
     status = MagicMock()
     status.analyze_signatures.return_value = ("supporting", {})
     return DocumentIntake(
         text_extractor=TextExtractor(ocr_backend=MagicMock()),
         date_extractor=MagicMock(),
         status_classifier=status,
-        small_lm=lm,
     )
 
 
-def test_role_columns_name_the_vendor_even_when_the_model_names_the_customer(tmp_path, intake):
+def test_role_columns_name_the_supplier_not_the_customer(tmp_path, intake):
     path = tmp_path / "upload.pdf"
     _write_pdf(path, [
         (60, 720, "KESTREL TECHNOLOGIES INC."),
@@ -63,7 +58,6 @@ def test_role_columns_name_the_vendor_even_when_the_model_names_the_customer(tmp
         (60, 655, "Riverton Manufacturing"), (330, 655, "Kestrel Technologies Inc."),
         (60, 625, "The supplier will deliver the pilot in four phases with written sign-off."),
     ])
-    intake.small_lm.analyze.return_value = {"doc_type": "", "vendor": "Riverton Manufacturing"}
 
     record = intake.analyze(str(path))
 
@@ -71,7 +65,7 @@ def test_role_columns_name_the_vendor_even_when_the_model_names_the_customer(tmp
     assert record.vendor_evidence["state"] == "grounded"
 
 
-def test_contractor_definition_survives_an_unlisted_title_and_an_unparsed_model_answer(tmp_path, intake):
+def test_contractor_definition_survives_an_unlisted_title(tmp_path, intake):
     path = tmp_path / "bbd4.txt"
     path.write_text(
         "Ilford Labs Ltd.\nFramework Services Agreement\nReference DOC-9929-N\n"
@@ -79,34 +73,30 @@ def test_contractor_definition_survives_an_unlisted_title_and_an_unparsed_model_
         "This agreement sets out the terms on which Ilford Labs Ltd. will provide services to "
         "Riverton Manufacturing from time to time."
     )
-    intake.small_lm.analyze.return_value = {"doc_type": "", "vendor": ""}
 
     record = intake.analyze(str(path))
 
     assert record.vendor == "Ilford Labs Ltd."
 
 
-@pytest.mark.parametrize("model_vendor", ["Fenwick Analytics LLP", "Fenwick Analytics LLP Riverton Manufacturing"])
-def test_mutual_parties_get_no_vendor_from_the_model(tmp_path, intake, model_vendor):
+def test_mutual_parties_do_not_identify_a_supplier(tmp_path, intake):
     path = tmp_path / "15efc729c7b7f135.txt"
     path.write_text(
         "Fenwick Analytics LLP\nEvaluation and Confidentiality Undertaking\n"
         'Between Fenwick Analytics LLP (the "Party A") and Riverton Manufacturing (the "Party B").\n'
         "To protect material shared during their discussions, the parties agree as follows."
     )
-    intake.small_lm.analyze.return_value = {"doc_type": "NDA", "vendor": model_vendor}
 
     record = intake.analyze(str(path))
 
-    assert (record.vendor, record.doc_type) == ("", "NDA")
+    assert (record.vendor, record.doc_type) == ("", "CONTRACT")
     assert record.vendor_evidence["state"] == "none"
 
 
-def test_competing_suppliers_are_not_resolved_by_the_model(tmp_path, intake):
+def test_competing_suppliers_do_not_ground_a_vendor(tmp_path, intake):
     path = tmp_path / "order.txt"
     path.write_text("Purchase Order\nSupplier: Alder Quay LLC\nCustomer: Pine Ridge Inc.\n"
                     "Delivery is due Friday.\nFor the Supplier:\nBirch Vale LLC")
-    intake.small_lm.analyze.return_value = {"doc_type": "PO", "vendor": "Alder Quay LLC"}
 
     record = intake.analyze(str(path))
 
@@ -120,7 +110,6 @@ def test_competing_suppliers_are_not_resolved_by_the_model(tmp_path, intake):
 def test_the_upload_name_cannot_change_the_vendor(tmp_path, intake, name):
     path = tmp_path / "scratch-7f3a.txt"
     path.write_text("Customer: Pine Ridge Inc.\nThe parties will agree the delivery schedule separately.")
-    intake.small_lm.analyze.return_value = {"doc_type": "PO", "vendor": "Quillon Freight Corp."}
 
     record = intake.analyze(str(path), original_name=name)
 
@@ -135,7 +124,6 @@ def test_stacked_role_labels_head_columns_of_unregistered_names(tmp_path, intake
         (60, 655, "Halvine Rook Archive"), (330, 655, "Tessaly Brine Materials"),
         (60, 625, "DESCRIPTION"), (450, 625, "QUANTITY"),
     ])
-    intake.small_lm.analyze.return_value = {"doc_type": "", "vendor": ""}
 
     assert intake.analyze(str(path)).vendor == "Tessaly Brine Materials"
 
@@ -150,7 +138,6 @@ def test_stacked_role_labels_head_columns_of_unregistered_names(tmp_path, intake
 def test_a_label_without_a_colon_names_only_an_entity_set_beneath_it(tmp_path, intake, items, vendor):
     path = tmp_path / "order.pdf"
     _write_pdf(path, [(60, 700, "EQUIPMENT ORDER"), (60, 670, "Customer: Pine Ridge Museum"), *items])
-    intake.small_lm.analyze.return_value = {"doc_type": "", "vendor": ""}
 
     assert intake.analyze(str(path)).vendor == vendor
 
@@ -164,7 +151,6 @@ def test_a_label_without_a_colon_names_only_an_entity_set_beneath_it(tmp_path, i
 def test_a_role_qualifier_keeps_the_party_in_scope_unless_it_places_it_outside(tmp_path, intake, label, vendor):
     path = tmp_path / "quote.txt"
     path.write_text(f"Service Quote\nOrdered by: Elmira Cove Library\n{label}: Qorvane Mill Services\n")
-    intake.small_lm.analyze.return_value = {"doc_type": "", "vendor": ""}
 
     assert intake.analyze(str(path)).vendor == vendor
 
@@ -177,7 +163,6 @@ def test_a_label_set_along_the_page_edge_is_read_in_its_own_direction(tmp_path, 
         (545, 355, "CONTRACTED CARRIER: Hesketh Parvane Carriers", "btt"),
         (60, 600, "DESCRIPTION"), (450, 600, "QUANTITY"),
     ])
-    intake.small_lm.analyze.return_value = {"doc_type": "", "vendor": ""}
 
     record = intake.analyze(str(path))
 

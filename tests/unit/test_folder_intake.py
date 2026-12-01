@@ -2,11 +2,13 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from shutil import copy2
 
 import pytest
 
+from orin.config import Config
 from orin.processor import DocumentProcessor
 
 
@@ -46,6 +48,26 @@ def test_a_folder_name_does_not_become_the_vendor(tmp_path):
     assert len(sidecars) == 2
     assert all(row["vendor"] == "" and row["review_required"] and row["vendor_evidence"]["state"] == "none"
                for row in sidecars)
+
+
+def test_a_provisional_type_requires_review_in_the_folder_sidecar(tmp_path, monkeypatch):
+    monkeypatch.setattr(Config, "_instance", replace(Config.get(), SMALL_LM_ENABLED=False))
+    folder = tmp_path / "Juniper"
+    folder.mkdir()
+    source = folder / "Juniper_MSA.txt"
+    source.write_text("Supplier: Juniper Reach LLC\nCustomer: Mallow Bay Inc.\nDelivery dates are listed separately.")
+
+    processor = DocumentProcessor(str(tmp_path))
+    processor.process_contracts_enhanced(create_subfolders=False)
+
+    sidecar, = folder.glob("*.metadata.json")
+    metadata = json.loads(sidecar.read_text())
+    assert metadata["vendor_evidence"]["state"] == "grounded"
+    assert metadata["signature_analysis"]["review_required"] is False
+    assert metadata["document_type"] == "MSA"
+    assert metadata["type_evidence"]["state"] == "insufficient"
+    assert metadata["review_required"] is True
+    assert metadata["retention_category"] == "review_required"
 
 
 def _run_folder_process(script, *args):

@@ -9,11 +9,11 @@ from .classifiers import DocumentStatusClassifier, DocumentTypeClassifier
 from .config import Config
 from .dates import DateExtractor
 from .extractors import TextExtractor
-from .identity import explicit_identity
+from .identity import TypeEvidence, attribute_type
 from .ml_model import SmallLMModel
 from .smart_reader import SmartReader
 from .utils import clean_vendor_for_filename
-from .vendors import Evidence, VendorAttribution, attribute_vendor, party_key
+from .vendors import Evidence, attribute_vendor
 
 
 @dataclass
@@ -27,9 +27,22 @@ class DocumentRecord:
     date_metadata: Dict[str, Any]
     signature_analysis: Dict[str, Any]
     text_content: str
+    type_evidence: TypeEvidence
     error: Optional[str] = None
     # How the vendor was resolved: attribution state, reason and the source claims read.
     vendor_evidence: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def requires_review(self) -> bool:
+        return (
+            self.type_evidence.requires_review or not self.vendor
+            or bool(self.signature_analysis.get("review_required"))
+        )
+
+    def retention_category(self, config: Config) -> str:
+        if self.type_evidence.requires_review:
+            return "review_required"
+        return config.get_retention_category(self.doc_type, bool(self.date_metadata.get("expiration_date")))
 
 
 class DocumentIntake:
@@ -82,6 +95,8 @@ class DocumentIntake:
             )
             with pdf_session as pages:
                 text_content, region_found, pages_read = self.smart_reader.read(file_path, page_session=pages)
+                first_page = pages.text(1) if pages and pages_read > 1 else None
+                type_evidence = attribute_type(text_content, first_page=first_page)
                 # Attribute parties before signature scanning can evict the opening pages.
                 layouts = (pages.layout_words(n) for n in range(1, pages_read + 1)) if pages else ()
                 attribution = attribute_vendor(text_content, layouts)
@@ -89,7 +104,16 @@ class DocumentIntake:
             if pages_read:
                 logging.debug("SmartReader consumed %s page(s) (region_found=%s)", pages_read, region_found)
 
-            doc_type, vendor_name, vendor_evidence = self._classify_with_lm(text_content, filename, attribution)
+            vendor_name = self._master_spelling(attribution.vendor) if attribution.state is Evidence.GROUNDED else ""
+            vendor_evidence = attribution.trace()
+            if type_evidence.state == "unsupported":
+                doc_type = "CONTRACT"
+            elif type_evidence.doc_type:
+                doc_type = type_evidence.doc_type
+            else:
+                doc_type, ignored_vendor = self._suggest_doc_type(text_content, filename)
+                if ignored_vendor:
+                    vendor_evidence["model_vendor"] = "ignored"
             clean_vendor = clean_vendor_for_filename(vendor_name)
 
             date_str = self.date_extractor.extract_date_from_text(text_content, filename)
@@ -107,6 +131,7 @@ class DocumentIntake:
                 date_metadata=date_metadata,
                 signature_analysis=sig_analysis,
                 text_content=text_content,
+                type_evidence=type_evidence,
                 vendor_evidence=vendor_evidence,
             )
 
@@ -121,39 +146,22 @@ class DocumentIntake:
                 date_metadata={},
                 signature_analysis={},
                 text_content="",
+                type_evidence=TypeEvidence("unreadable"),
                 error=str(e),
             )
 
-    def _classify_with_lm(self, text_content: str, filename: str, attribution: VendorAttribution):
-        """Take the vendor only from source roles; a title, the model or the classifier decides the type.
-
-        Without a grounded supplier the vendor stays empty: a model's vendor output,
-        a folder or a filename never chooses it.
-        """
-        evidence = attribution.trace()
-        vendor_name = ""
-        if attribution.state is Evidence.GROUNDED:
-            vendor_name = self._master_spelling(attribution.vendor)
-
-        explicit = explicit_identity(text_content)
-        if explicit is not None and vendor_name and party_key(explicit[1]) == party_key(attribution.vendor):
-            return explicit[0], vendor_name, evidence
-
-        cfg = Config.get()
+    def _suggest_doc_type(self, text_content: str, filename: str) -> tuple[str, bool]:
         lm_result = None
-        if text_content and cfg.SMALL_LM_ENABLED and self.small_lm.is_available():
+        if text_content and Config.get().SMALL_LM_ENABLED and self.small_lm.is_available():
             try:
                 lm_result = self.small_lm.analyze(text_content)
             except Exception as exc:
-                logging.debug(f"SmallLMModel.analyze failed: {exc}")
-                lm_result = None
-
-        doc_type = ((lm_result or {}).get("doc_type") or "").upper().strip()
-        if lm_result and lm_result.get("vendor"):
-            evidence["model_vendor"] = "ignored"
-        if not doc_type:
-            doc_type = self.doc_type_classifier.identify_type(text_content, filename)
-        return doc_type or "CONTRACT", vendor_name, evidence
+                logging.debug("SmallLMModel.analyze failed (error_type=%s)", exc.__class__.__name__)
+        suggestion = lm_result or {}
+        label = (suggestion.get("doc_type") or "").upper().strip()
+        return label or self.doc_type_classifier.identify_type(text_content, filename) or "CONTRACT", bool(
+            suggestion.get("vendor")
+        )
 
     def _master_spelling(self, vendor_name: str) -> str:
         """Use a master-list spelling only for the same source spelling."""

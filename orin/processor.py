@@ -173,7 +173,9 @@ class DocumentProcessor:
                 'original_filename': os.path.basename(file_path),
                 'vendor': record.vendor,
                 'vendor_evidence': record.vendor_evidence,
-                'review_required': not record.vendor or bool(record.signature_analysis.get('review_required')),
+                'type_evidence': record.type_evidence.trace(),
+                'review_required': record.requires_review,
+                'retention_category': record.retention_category(self.cfg),
                 'clean_vendor': record.clean_vendor,
                 'document_type': record.doc_type,
                 'status': record.status,
@@ -189,12 +191,6 @@ class DocumentProcessor:
                 'tracking_id': f"{record.vendor}_{record.doc_type}_{hash(file_path) % 10000:04d}",
                 'processing_date': datetime.now().isoformat(),
             }
-
-            retention = self.cfg.get_retention_category(
-                record.doc_type,
-                record.date_metadata.get('expiration_date') is not None
-            )
-            metadata['retention_category'] = retention
 
             with open(metadata_file, 'w', encoding='utf-8') as f:
                 json.dump(metadata, f, indent=2, ensure_ascii=False, default=str)

@@ -92,8 +92,6 @@ class Config:
     SMALL_LM_BASE_MODEL: str = field(
         default_factory=lambda: os.environ.get("SMALL_LM_BASE_MODEL", "google/flan-t5-small")
     )
-    # Whether to use the LM at runtime. When false the system falls back to
-    # the legacy regex-based classifiers and vendor extractors.
     SMALL_LM_ENABLED: bool = field(
         default_factory=lambda: os.environ.get("SMALL_LM_ENABLED", "1") == "1"
     )
