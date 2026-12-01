@@ -203,7 +203,6 @@ def _parse_date(value, field):
 
 
 def _review_corrections(data):
-    """Parse every submitted correction before any of them touches the document."""
     corrected = {}
     for field, (normalize, allowed) in CHOICE_FIELDS.items():
         if field in data:

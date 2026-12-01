@@ -16,5 +16,4 @@ def enhanced_filename(clean_vendor: str, doc_type: str | None, original_filename
 
 
 def filing_folder(execution_status: str | None) -> str:
-    """Only a final or signed document files as final; every other status is supporting."""
     return "final" if execution_status in FINAL_EXECUTION_STATUSES else "supporting"
