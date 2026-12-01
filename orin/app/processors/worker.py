@@ -135,7 +135,8 @@ def enqueue_rq(job_id):
                     if retries else None,
                     result_ttl=86400,
                     failure_ttl=604800,
-                    meta={"database_job_id": job_id, "correlation_id": correlation_id},
+                    meta={"database_job_id": job_id, "correlation_id": correlation_id,
+                          "attempt_budget": "remaining"},
                 )
             else:
                 if (job.status != DocumentJobStatus.PENDING
@@ -178,12 +179,24 @@ def _worker_name():
     return f"{socket.gethostname()}:{os.getpid()}"
 
 
-def _rq_attempt_number(max_attempts):
+def _rq_attempt_number(job: DocumentJob) -> int | None:
     from rq import get_current_job
 
     delivery = get_current_job()
-    # A dispatch with only its last attempt left has no RQ Retry object.
-    return max_attempts - (delivery.retries_left or 0) if delivery is not None else None
+    if delivery is None:
+        return None
+    number = job.max_attempts - (delivery.retries_left or 0)
+    if job.attempts and delivery.meta.get("attempt_budget") != "remaining":
+        # Legacy redispatch reset the RQ budget after abandoning a SQL attempt.
+        # RQ keeps created_at across native retries but assigns it anew on redispatch.
+        prior = db.session.execute(
+            select(DocumentJobAttempt.attempt_number)
+            .where(DocumentJobAttempt.job_id == job.id, DocumentJobAttempt.status == "abandoned",
+                   DocumentJobAttempt.finished_at <= delivery.created_at.replace(tzinfo=None))
+            .order_by(DocumentJobAttempt.attempt_number.desc()).limit(1)
+        ).scalar_one_or_none()
+        number = min(job.max_attempts, number + (prior or 0))
+    return number
 
 
 def _heartbeat(app, job_id, attempt_id, lease_token, interval, stop):
@@ -278,7 +291,7 @@ def _process_document(job_id):
         return None
     if job.status == DocumentJobStatus.COMPLETED and (_reviewed_result(doc) or _result_exists(doc)):
         return doc.id
-    expected_attempt = _rq_attempt_number(job.max_attempts)
+    expected_attempt = _rq_attempt_number(job)
     if expected_attempt is not None and expected_attempt <= job.attempts:
         db.session.rollback()
         return None

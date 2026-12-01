@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 from flask_migrate import upgrade
 from redis import Redis
-from rq import Queue
+from rq import Queue, Retry
 from rq.executions import Execution
 from rq.job import Job, JobStatus
 from sqlalchemy import create_engine, text
@@ -22,8 +22,9 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from orin.app import create_app
 from orin.app.extensions import db
+from orin.app.job_ids import rq_job_id
 from orin.app.jobs import reconcile_jobs, redrive_job
-from orin.app.models import Document, DocumentJob, DocumentStatus, ReviewStatus, Tenant
+from orin.app.models import Document, DocumentJob, DocumentJobAttempt, DocumentStatus, ReviewStatus, Tenant
 from orin.app.models import DocumentJobStatus as Status
 from orin.app.processors.worker import StorageUnavailable, enqueue_rq
 from orin.intake import DocumentRecord
@@ -199,6 +200,42 @@ def test_broker_retry_before_first_sql_claim_cannot_reuse_its_generation(recover
     db.session.refresh(job)
     assert job.status == Status.FAILED
     assert [attempt.attempt_number for attempt in job.attempt_history] == [2, 3]
+
+
+def test_upgrade_recovers_a_queued_legacy_replacement_without_accepting_its_predecessor(recovery):
+    _, queue = recovery
+    job = new_job(status=Status.QUEUED, attempts=1)
+    job.rq_job_id = rq_job_id(job.id)
+    delivery_args = ("orin.app.processors.worker.process_document_job", job.id)
+    lost = queue.enqueue(*delivery_args, job_id=job.rq_job_id, retry=Retry(max=2, interval=[1, 2]))
+    queue.remove(lost)
+    lost.delete()
+    db.session.add(DocumentJobAttempt(
+        job_id=job.id, attempt_number=1, status="abandoned", lease_token="legacy-first",
+        started_at=lost.created_at, finished_at=datetime.now(timezone.utc),
+        retryable=True, termination_reason="worker_lost",
+    ))
+    db.session.commit()
+    replacement = queue.enqueue(*delivery_args, job_id=job.rq_job_id, retry=Retry(max=2, interval=[1, 2]))
+
+    lost.perform()
+    db.session.refresh(job)
+    assert (job.status, job.attempts) == (Status.QUEUED, 1)
+
+    with pytest.raises(StorageUnavailable):
+        replacement.perform()
+    replacement.perform()
+    db.session.refresh(job)
+    assert (job.status, job.attempts) == (Status.RETRY_SCHEDULED, 2)
+    with queue.connection.pipeline() as pipe:
+        replacement.retry(queue, pipe)
+        pipe.execute()
+    queue.scheduled_job_registry.requeue(replacement.id).perform()
+    db.session.refresh(job)
+    assert (job.status, job.attempts) == (Status.FAILED, 3)
+    assert [(a.attempt_number, a.status) for a in job.attempt_history] == [
+        (1, "abandoned"), (2, "retry_scheduled"), (3, "failed"),
+    ]
 
 
 def test_scan_of_old_retry_cannot_release_new_delay(recovery, monkeypatch):
