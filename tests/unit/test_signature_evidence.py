@@ -1,10 +1,23 @@
+import sys
+import types
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
+from orin.backends.rfdetr_signature import Detection, RFDETRSignatureBackend
 from orin.classifiers import DocumentStatusClassifier
 from orin.page_layout import PageWord
+
+INK_BOX = [120, 120, 240, 153]
+
+
+def _detector(pages):
+    """Inspect every rendered page; `pages` maps one-based page numbers to their detections."""
+    detector = MagicMock()
+    detector.detect.side_effect = lambda images: {n: tuple(pages.get(n, ())) for n in images}
+    return detector
 
 
 @pytest.mark.parametrize('case,status,review', [
@@ -43,9 +56,7 @@ def test_proposal_requires_independent_ink_in_an_execution_field(case, status, r
     session.render.return_value = image
     session.text.return_value = 'Signature:'
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    proposal = dict(page=0, bbox=box, confidence=.38 if case == 'weak_ink' else .88)
-    classifier.signature_detector.detect.return_value = [proposal]
+    classifier.signature_detector = _detector({1: [Detection(.38 if case == 'weak_ink' else .88, tuple(box))]})
     actual, analysis = classifier.analyze_signatures('', page_session=session)
     assert (actual, analysis['review_required']) == (status, review)
     assert [d['bbox'] for d in analysis['detections']] == ([box] if status == 'final' else [])
@@ -65,8 +76,7 @@ def test_ocr_uncertainty_on_a_typeset_name_cannot_promote_a_blank_field(ocr_conf
     session.layout_words.return_value = words
     session.text.return_value = 'Signature: Dara Bell'
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    classifier.signature_detector.detect.return_value = [{'page': 0, 'bbox': [119, 118, 186, 143], 'confidence': .90}]
+    classifier.signature_detector = _detector({1: [Detection(.90, (119, 118, 186, 143))]})
     status, evidence = classifier.analyze_signatures('', page_session=session)
     assert status == 'supporting' and evidence['review_required']
     assert evidence['detections'] == [] and not evidence['has_signatures']
@@ -122,8 +132,7 @@ def test_attestation_layout_distinguishes_ink_from_unrelated_marks(case, status,
     session.layout_words.return_value = words
     session.text.return_value = '\n'.join(word.text for word in words)
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    classifier.signature_detector.detect.return_value = [{'page': 0, 'bbox': box, 'confidence': .93}]
+    classifier.signature_detector = _detector({1: [Detection(.93, tuple(box))]})
     actual, evidence = classifier.analyze_signatures('', page_session=session)
     assert (actual, evidence['review_required']) == (status, review)
     assert [d['bbox'] for d in evidence['detections']] == ([box] if status == 'final' else [])
@@ -168,11 +177,10 @@ def test_only_visible_ink_beyond_typeset_glyphs_proves_execution(case, status):
     session.render.return_value = image
     session.text.return_value = 'Signature:'
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    proposal = dict(page=0, bbox=box, confidence=.93)
-    classifier.signature_detector.detect.return_value = [proposal]
+    classifier.signature_detector = _detector({1: [Detection(.93, tuple(box))]})
     actual, evidence = classifier.analyze_signatures('', page_session=session)
-    assert (actual, evidence['detections']) == (status, [proposal] if status == 'final' else [])
+    published = [{'page': 0, 'confidence': .93, 'bbox': box, 'source': 'rfdetr'}]
+    assert (actual, evidence['detections']) == (status, published if status == 'final' else [])
 
 
 @pytest.mark.parametrize('layout,signed', [('caption_above_rule', True), ('adjacent_fields', True),
@@ -195,8 +203,7 @@ def test_standalone_captions_bind_the_space_on_the_correct_side(layout, signed):
     session.layout_words.return_value = words
     session.text.return_value = ''
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    classifier.signature_detector.detect.return_value = [{'page': 0, 'bbox': box, 'confidence': .93}]
+    classifier.signature_detector = _detector({1: [Detection(.93, tuple(box))]})
     status, evidence = classifier.analyze_signatures('', page_session=session)
     assert (status, evidence['has_signatures']) == (('final', True) if signed else ('supporting', False))
 
@@ -237,10 +244,7 @@ def test_visual_example_signature_context_continues_across_pdf_pages():
     session.layout_words.return_value = words
     session.render.side_effect = [None, image]
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    classifier.signature_detector.detect.return_value = [
-        {'page': 0, 'bbox': [120, 120, 240, 153], 'confidence': .93}
-    ]
+    classifier.signature_detector = _detector({2: [Detection(.93, tuple(INK_BOX))]})
     status, evidence = classifier.analyze_signatures('', page_session=session)
     assert status == 'supporting'
     assert not evidence['has_signatures'] and evidence['detections'] == []
@@ -277,10 +281,7 @@ def test_visual_ink_in_an_illustrative_signature_block_is_not_final():
     session.render.return_value = image
     session.text.return_value = 'Example signature format:\nSignature:'
     classifier = DocumentStatusClassifier()
-    classifier.signature_detector = MagicMock()
-    classifier.signature_detector.detect.return_value = [
-        {'page': 0, 'bbox': [120, 120, 240, 153], 'confidence': .93}
-    ]
+    classifier.signature_detector = _detector({1: [Detection(.93, tuple(INK_BOX))]})
     status, evidence = classifier.analyze_signatures('', page_session=session)
     assert status == 'supporting'
     assert not evidence['has_signatures'] and evidence['detections'] == []
@@ -291,3 +292,84 @@ def test_party_name_at_start_of_line_does_not_open_an_example_section():
     status, evidence = DocumentStatusClassifier().analyze_signatures(text)
     assert status == 'final'
     assert evidence['signatures_found'] == ['/s/ Alice Brown']
+
+
+class _Predictions:
+    """The box and confidence arrays RF-DETR predicts for one rendered page."""
+
+    def __init__(self, *found, confidence=None):
+        self.xyxy = np.array([box for box, _ in found], dtype=float).reshape(-1, 4)
+        self.confidence = np.array([c for _, c in found] if confidence is None else confidence, dtype=float)
+
+    def __len__(self):
+        return len(self.xyxy)
+
+
+def _rfdetr(monkeypatch, tmp_path, predict):
+    model = MagicMock()
+    model.predict.side_effect = predict
+    rfdetr = types.ModuleType('rfdetr')
+    rfdetr.from_checkpoint = lambda path: model
+    monkeypatch.setitem(sys.modules, 'rfdetr', rfdetr)
+    checkpoint = tmp_path / 'checkpoint.pth'
+    checkpoint.touch()
+    return RFDETRSignatureBackend(str(checkpoint))
+
+
+def test_rfdetr_returns_only_pages_whose_inference_completed(monkeypatch, tmp_path):
+    ink = ((120.004, 120, 240, 153.456), .93119)
+    outcomes = {
+        2: _Predictions(),
+        3: RuntimeError('controlled inference failure'),
+        4: None,
+        5: _Predictions(ink, ink, confidence=[.9]),
+        6: _Predictions(ink, ink),
+    }
+
+    def predict(page, **_):
+        if isinstance(outcomes[page], Exception):
+            raise outcomes[page]
+        return outcomes[page]
+
+    backend = _rfdetr(monkeypatch, tmp_path, predict)
+    found = Detection(.9312, (120.0, 120.0, 240.0, 153.46))
+    assert backend.detect({n: n for n in outcomes}) == {2: (), 6: (found, found)}
+    assert RFDETRSignatureBackend(str(tmp_path / 'missing.pth')).detect({1: Image.new('L', (5, 5))}) == {}
+
+
+@pytest.mark.parametrize('outcomes,text,status,inspected', [
+    (['failed'], 'Signature:', 'supporting', []),
+    (['blank'], 'Signature:', 'supporting', [0]),
+    (['failed', 'blank'], 'Signature:', 'supporting', [1]),
+    (['failed', 'ink'], 'Signature:', 'final', [1]),
+    (['failed'], 'By: /s/ Valerie Grant', 'final', []),
+])
+def test_failed_inference_is_unsearched_not_a_checked_blank(monkeypatch, tmp_path, outcomes, text, status, inspected):
+    images = {n: Image.new('L', (500, 320), 255) for n in range(1, len(outcomes) + 1)}
+    for n, outcome in enumerate(outcomes, 1):
+        if outcome == 'ink':
+            ImageDraw.Draw(images[n]).line(
+                [(125, 145), (140, 121), (134, 149), (176, 124), (168, 147), (228, 133)], fill=0, width=3)
+
+    def predict(image, **_):
+        outcome = next(outcomes[n - 1] for n, rendered in images.items() if rendered is image)
+        if outcome == 'failed':
+            raise RuntimeError('controlled inference failure')
+        return _Predictions((INK_BOX, .88)) if outcome == 'ink' else _Predictions()
+
+    session = MagicMock(page_count=len(outcomes))
+    session.render.side_effect = images.get
+    session.layout_words.return_value = [PageWord('Signature:', .08, .40, .21, .44)]
+    session.text.return_value = text
+    classifier = DocumentStatusClassifier()
+    classifier.signature_detector = _rfdetr(monkeypatch, tmp_path, predict)
+
+    actual, evidence = classifier.analyze_signatures('', page_session=session)
+
+    assert (actual, evidence['visual_pages_inspected']) == (status, inspected)
+    assert evidence['unsearched_page_count'] == outcomes.count('failed')
+    assert evidence['review_required'] is (status == 'supporting' and 'failed' in outcomes)
+    assert evidence['detections'] == [
+        {'page': n - 1, 'confidence': .88, 'bbox': INK_BOX, 'source': 'rfdetr'}
+        for n, outcome in enumerate(outcomes, 1) if outcome == 'ink'
+    ]

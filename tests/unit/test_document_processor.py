@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch, mock_open
 import pytest
 
 import orin as ld
+from orin.backends.rfdetr_signature import Detection
 from orin.config import Config
 from orin.extractors import TextExtractor
 from orin.classifiers import DocumentTypeClassifier, DocumentStatusClassifier
@@ -161,7 +162,7 @@ class TestDocumentStatusClassifier:
         pages.text.return_value = ""
         dsc = DocumentStatusClassifier()
         dsc.signature_detector = MagicMock()
-        dsc.signature_detector.detect.return_value = [{"page": 0, "confidence": 0.97, "bbox": [10, 10, 60, 25]}]
+        dsc.signature_detector.detect.return_value = {1: (Detection(0.97, (10, 10, 60, 25)),)}
 
         status, evidence = dsc.analyze_signatures("", page_session=pages)
         assert status == "supporting"
