@@ -10,7 +10,9 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
+from orin.naming import enhanced_filename, filing_folder
 from orin.storage import get_storage_backend
+from orin.utils import clean_vendor_for_filename
 
 from ..auth import (
     api_key_authenticated,
@@ -46,9 +48,18 @@ api_bp = Blueprint("api", __name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt"}
 DOCUMENT_TYPES = {"MSA", "SOW", "NDA", "PO", "AMD", "LICENSE", "CONTRACT", "AGREEMENT", "OTHER"}
-EXECUTION_STATUSES = {"draft", "final", "signed", "unsigned", "partially_executed", "unknown"}
+EXECUTION_STATUSES = {"draft", "final", "signed", "supporting", "unsigned", "partially_executed", "unknown"}
 RETENTION_CATEGORIES = {"short_term", "long_term", "indefinite", "tied_to_parent", "contracts", "review_required"}
 MAX_REVIEW_NOTES = 4000
+CHOICE_FIELDS = {
+    "document_type": (str.upper, DOCUMENT_TYPES),
+    "execution_status": (str.lower, EXECUTION_STATUSES),
+    "retention_category": (str.lower, RETENTION_CATEGORIES),
+}
+DATE_FIELDS = ("effective_date", "expiration_date", "renewal_date", "review_date", "termination_date")
+FILENAME_FIELDS = {"vendor", "document_type"}
+# The worker stores an unattributed vendor as this placeholder but names the file from the empty extraction.
+UNATTRIBUTED_VENDOR = "Unknown"
 RELATIONSHIP_TYPES = {"amends", "statement_of_work", "exhibit", "renewal", "supersedes", "related"}
 
 
@@ -195,6 +206,34 @@ def _parse_date(value, field):
         return datetime.strptime(value, "%Y-%m-%d").date(), None
     except (TypeError, ValueError):
         return None, f"{field} must be YYYY-MM-DD"
+
+
+def _review_corrections(data):
+    corrected = {}
+    for field, (normalize, allowed) in CHOICE_FIELDS.items():
+        if field in data:
+            value = normalize(data.get(field) or "")
+            if value and value not in allowed:
+                return None, f"Invalid {field}"
+            corrected[field] = value or None
+    if "vendor" in data:
+        corrected["vendor"] = (data.get("vendor") or "").strip() or None
+    if "review_notes" in data:
+        notes = data.get("review_notes") or ""
+        if len(notes) > MAX_REVIEW_NOTES:
+            return None, "review_notes is too long"
+        corrected["review_notes"] = notes or None
+    for field in DATE_FIELDS:
+        if field in data:
+            value, error = _parse_date(data.get(field), field)
+            if error:
+                return None, error
+            corrected[field] = value
+    return corrected, None
+
+
+def _audit_value(value):
+    return value.isoformat() if isinstance(value, date) else value
 
 
 def _validate_local_upload(filepath, ext):
@@ -681,67 +720,46 @@ def document_deadlines():
 @api_bp.route("/documents/<int:doc_id>", methods=["PATCH"])
 @auth_required([UserRole.ADMIN, UserRole.REVIEWER])
 def update_document(doc_id):
-    doc = _get_doc_or_404(doc_id)
+    doc = _doc_query().filter(Document.id == doc_id).with_for_update().populate_existing().first()
     if not doc:
         return jsonify({"error": "Document not found"}), 404
+    if doc.status != DocumentStatus.COMPLETED:
+        return jsonify({"error": "Document has not finished processing"}), 409
     data = request.get_json(silent=True) or {}
-    changes = {}
-
-    if "document_type" in data:
-        value = (data.get("document_type") or "").upper()
-        if value and value not in DOCUMENT_TYPES:
-            return jsonify({"error": "Invalid document_type"}), 400
-        changes["document_type"] = {"old": doc.document_type, "new": value or None}
-        doc.document_type = value or None
-    if "execution_status" in data:
-        value = (data.get("execution_status") or "").lower()
-        if value and value not in EXECUTION_STATUSES:
-            return jsonify({"error": "Invalid execution_status"}), 400
-        changes["execution_status"] = {"old": doc.execution_status, "new": value or None}
-        doc.execution_status = value or None
-    if "retention_category" in data:
-        value = (data.get("retention_category") or "").lower()
-        if value and value not in RETENTION_CATEGORIES:
-            return jsonify({"error": "Invalid retention_category"}), 400
-        changes["retention_category"] = {"old": doc.retention_category, "new": value or None}
-        doc.retention_category = value or None
-    if "vendor" in data:
-        doc.vendor = (data.get("vendor") or "").strip() or None
-        changes["vendor"] = doc.vendor
-    if "review_notes" in data:
-        notes = data.get("review_notes") or ""
-        if len(notes) > MAX_REVIEW_NOTES:
-            return jsonify({"error": "review_notes is too long"}), 400
-        doc.review_notes = notes
-        changes["review_notes"] = True
-    if "effective_date" in data:
-        value, error = _parse_date(data.get("effective_date"), "effective_date")
-        if error:
-            return jsonify({"error": error}), 400
-        doc.effective_date = value
-        changes["effective_date"] = data.get("effective_date")
-    if "expiration_date" in data:
-        value, error = _parse_date(data.get("expiration_date"), "expiration_date")
-        if error:
-            return jsonify({"error": error}), 400
-        doc.expiration_date = value
-        changes["expiration_date"] = data.get("expiration_date")
-    for field in ("renewal_date", "review_date", "termination_date"):
-        if field in data:
-            value, error = _parse_date(data.get(field), field)
-            if error:
-                return jsonify({"error": error}), 400
-            setattr(doc, field, value)
-            changes[field] = data.get(field)
-    if doc.effective_date and doc.expiration_date and doc.expiration_date < doc.effective_date:
+    corrected, error = _review_corrections(data)
+    if error:
+        return jsonify({"error": error}), 400
+    effective_date = corrected.get("effective_date", doc.effective_date)
+    expiration_date = corrected.get("expiration_date", doc.expiration_date)
+    if effective_date and expiration_date and expiration_date < effective_date:
         return jsonify({"error": "expiration_date cannot be before effective_date"}), 400
-    if data.get("mark_reviewed"):
+
+    updates = {field: value for field, value in corrected.items() if getattr(doc, field) != value}
+    if updates.keys() & FILENAME_FIELDS:
+        vendor = updates.get("vendor", doc.vendor)
+        updates["generated_filename"] = enhanced_filename(
+            clean_vendor_for_filename("" if vendor == UNATTRIBUTED_VENDOR else vendor),
+            updates.get("document_type", doc.document_type), doc.original_name, doc.id,
+        )
+    if "execution_status" in updates:
+        updates["processed_folder"] = filing_folder(updates["execution_status"])
+    changes = {}
+    for field, value in updates.items():
+        previous = getattr(doc, field)
+        if previous == value:
+            continue
+        changes[field] = True if field == "review_notes" else {
+            "old": _audit_value(previous), "new": _audit_value(value),
+        }
+        setattr(doc, field, value)
+    if data.get("mark_reviewed") and doc.review_status != ReviewStatus.REVIEWED:
         user = current_user()
+        changes["review_status"] = {"old": doc.review_status.value, "new": ReviewStatus.REVIEWED.value}
         doc.review_status = ReviewStatus.REVIEWED
         doc.reviewed_by_id = user.id if user else None
         doc.reviewed_at = datetime.now(timezone.utc)
-        changes["review_status"] = ReviewStatus.REVIEWED.value
-    audit("document.update", document_id=doc.id, details={"changes": changes})
+    if changes:
+        audit("document.update", document_id=doc.id, details={"changes": changes})
     db.session.commit()
     return jsonify(_doc_to_dict(doc))
 
