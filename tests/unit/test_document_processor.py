@@ -10,6 +10,7 @@ from orin.config import Config
 from orin.extractors import TextExtractor
 from orin.classifiers import DocumentTypeClassifier, DocumentStatusClassifier
 from orin.dates import DateExtractor
+from orin.naming import enhanced_filename
 from orin.processor import DocumentProcessor
 from orin.utils import normalize_vendor_name, clean_vendor_for_filename
 
@@ -353,15 +354,8 @@ class TestDocumentProcessor:
         processor = DocumentProcessor(input_path, vendor_master_list=["Acme", "Beta"])
         assert processor.intake.vendor_master_list == ["Acme", "Beta"]
 
-    def test_generate_enhanced_filename(self, temp_dir):
-        input_path = str(temp_dir / "input")
-        processor = DocumentProcessor(input_path)
-        fn = processor.intake._enhanced_filename("AcmeCorp", "MSA", "old.pdf", 1)
-        assert "AcmeCorp" in fn
-        assert "AGMT" in fn
-        assert "masterServiceAgreement" in fn
-        assert "001" in fn
-        assert ".pdf" in fn
+    def test_generate_enhanced_filename(self):
+        assert enhanced_filename("AcmeCorp", "MSA", "old.pdf", 1) == "AGMT_AcmeCorp_masterServiceAgreement_001.pdf"
 
     def test_generate_simple_filename(self, temp_dir):
         input_path = str(temp_dir / "input")

@@ -11,6 +11,7 @@ from .dates import DateExtractor
 from .extractors import TextExtractor
 from .identity import explicit_identity
 from .ml_model import SmallLMModel
+from .naming import enhanced_filename
 from .smart_reader import SmartReader
 from .utils import clean_vendor_for_filename
 from .vendors import Evidence, VendorAttribution, attribute_vendor, party_key
@@ -176,7 +177,7 @@ class DocumentIntake:
         (which depends on vendor + doc_type, only known after analysis).
         """
         if naming_format == "enhanced":
-            return self._enhanced_filename(
+            return enhanced_filename(
                 record.clean_vendor, record.doc_type,
                 record.text_content,  # not used but kept for signature
                 unique_id,
@@ -197,7 +198,7 @@ class DocumentIntake:
     ) -> str:
         """Generate a filename, given the original filename for extension extraction."""
         if naming_format == "enhanced":
-            return self._enhanced_filename(
+            return enhanced_filename(
                 record.clean_vendor, record.doc_type,
                 original_filename, unique_id,
             )
@@ -207,14 +208,6 @@ class DocumentIntake:
             )
 
     # -- internal helpers --------------------------------------------------
-
-    def _enhanced_filename(self, clean_vendor, doc_type, original_filename, unique_id) -> str:
-        """K_Vendor_type_001.ext"""
-        cfg = Config.get()
-        abbreviation = cfg.TYPE_ABBREVIATIONS.get(doc_type, "K")
-        type_desc = cfg.TYPE_DESCRIPTIONS.get(doc_type, "document")
-        file_ext = os.path.splitext(original_filename)[1]
-        return f"{abbreviation}_{clean_vendor}_{type_desc}_{unique_id:03d}{file_ext}"
 
     def _simple_filename(self, clean_vendor, original_filename, date_str) -> str:
         """YYYYMMDD_Vendor_OriginalFile.ext"""
