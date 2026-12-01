@@ -1,6 +1,7 @@
 {
-  "orin/app/processors/worker.py": "9e3e358e12ed69bc239b980430b20303078f67a783357133a089e407f1abc440",
-  "orin/app/jobs.py": "b162c910d73336e1864df9e3af0b14d83de123402a39cad0c1f34599d7828523",
+  "orin/app/processors/worker.py": "25cd3120390a1f3461595f343f465ad62b17e6178962fc2696f3c2cd55318578",
+  "orin/app/worker.py": "c967cc6b203d3ae0a234c42d146f981d4e7049a2adf96b411c04e98e00f0efcc",
+  "orin/app/jobs.py": "aa15ff177885dbfc14d973b55796db48dc632c71b801598aa2aedc016f8ee401",
   "orin/app/models.py": "9ebcc0d05e939e956d83489615cafc27ee961f7c6fdddfc0db6d82218643982a",
   "orin/storage.py": "bda7f8cfb54411bb9753e74338e2d38e9530fe5b435054175c6f8cd459352a34"
 }

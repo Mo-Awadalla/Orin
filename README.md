@@ -148,7 +148,7 @@ The worker command is a supervisor. It keeps exactly `WORKER_CONCURRENCY` RQ wor
 
 ### Job recovery and operations
 
-Durable jobs move through `pending → queued → processing → completed`. A typed transient storage, connection, or timeout failure moves `processing → retry_scheduled → queued`; corrupt documents and deterministic extraction errors move directly to `failed`. Processing attempts heartbeat every 15 seconds and own a 90-second fenced lease. Reconciliation repairs committed-but-not-enqueued jobs and recovers expired leases without creating a second result artifact.
+Durable jobs move through `pending → queued → processing → completed`. A transient storage, connection, or timeout failure schedules a retry. Corrupt documents and deterministic extraction errors fail immediately. Attempts heartbeat every 15 seconds and own a 90-second lease. An expired heartbeat alone does not authorize redispatch. Reconciliation leaves registered executions and scheduled retries to RQ. It reports unowned started records as `orphaned` and unreadable broker state as `broker_unavailable`; neither is treated as a missing delivery.
 
 The uploaded source remains immutable in `source_storage_key`. Results publish separately to a deterministic document-ID location in `result_storage_key`; `stored_path` continues to point to the downloadable file for API compatibility. Duplicate uploads remain distinct documents, while duplicate execution of one job is idempotent.
 
@@ -160,7 +160,7 @@ flask --app run.py jobs retry <failed-job-id>
 flask --app run.py jobs health
 ```
 
-Admins can also redrive a failed job with `POST /api/v1/jobs/<id>/retry`. The child inherits the correlation ID and retains its parent link. Repeating the request returns the existing active child. `GET /api/v1/jobs/<id>` includes queue/retry timing, failure kind, RQ ID, total duration, lineage, and ordered attempt history.
+Admins can also redrive a failed job with `POST /api/v1/jobs/<id>/retry`. A new child inherits its parent's correlation ID. If the document already has an active job, redrive returns that job instead. A completed, reviewed document cannot be reopened by retrying an older failure. `GET /api/v1/jobs/<id>` reports queue and retry timing, failure kind, RQ ID, duration, lineage, and attempt history. RQ delivery numbers can skip in that history when a delivery failed before it could claim the job in PostgreSQL.
 
 `/healthz` is dependency-free process liveness. `/readyz` checks PostgreSQL, Redis, writable storage, and a current worker heartbeat advertising OCR and signature capabilities. `/metrics` exposes PostgreSQL/Redis-derived Prometheus queue depth, scheduled depth, active jobs, configured/ready workers, duration histogram, retries, and cumulative terminal outcomes. Metric labels deliberately exclude tenants, filenames, document IDs, and correlation IDs.
 

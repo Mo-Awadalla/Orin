@@ -9,11 +9,13 @@ FIELDS = {"status", "review_status", "scan_status"}
 OWNERS = {
     "jobs.py": {
         "redrive_job": {"status"},
-        "reconcile_jobs": {"status"},
+        "_recover_stale_lease": {"status"},
+        "_fail_undelivered": {"status"},
+        "_release_retry": {"status"},
     },
     "processors/worker.py": {
-        "rq_exception_handler": {"status"},
         "_start_attempt": {"status"},
+        "_retire_if_reviewed": {"status"},
         "_process_document": {"status"},
         "_analyze_and_publish": {"review_status"},
         "_mark_queued": {"status"},
