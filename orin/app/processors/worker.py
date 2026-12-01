@@ -185,18 +185,18 @@ def _rq_attempt_number(job: DocumentJob) -> int | None:
     delivery = get_current_job()
     if delivery is None:
         return None
-    number = job.max_attempts - (delivery.retries_left or 0)
     if job.attempts and delivery.meta.get("attempt_budget") != "remaining":
-        # Legacy redispatch reset the RQ budget after abandoning a SQL attempt.
-        # RQ keeps created_at across native retries but assigns it anew on redispatch.
-        prior = db.session.execute(
-            select(DocumentJobAttempt.attempt_number)
-            .where(DocumentJobAttempt.job_id == job.id, DocumentJobAttempt.status == "abandoned",
-                   DocumentJobAttempt.finished_at <= delivery.created_at.replace(tzinfo=None))
-            .order_by(DocumentJobAttempt.attempt_number.desc()).limit(1)
-        ).scalar_one_or_none()
-        number = min(job.max_attempts, number + (prior or 0))
-    return number
+        # Legacy redispatch reused the same ID and could reset the RQ budget.
+        # After abandonment we cannot attribute a legacy delivery to either generation.
+        abandoned = db.session.scalar(
+            select(DocumentJobAttempt.id)
+            .where(DocumentJobAttempt.job_id == job.id, DocumentJobAttempt.status == "abandoned")
+            .limit(1)
+        )
+        if abandoned is not None:
+            _event("job_legacy_delivery_unattributed", job_id=job.id, rq_job_id=delivery.id)
+            return job.attempts
+    return job.max_attempts - (delivery.retries_left or 0)
 
 
 def _heartbeat(app, job_id, attempt_id, lease_token, interval, stop):

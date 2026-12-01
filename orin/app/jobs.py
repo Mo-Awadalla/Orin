@@ -38,7 +38,7 @@ class Broker(enum.Enum):
     SCHEDULED = "scheduled"    # a native retry is waiting for its interval
     RUNNING = "running"        # a registered execution; RQ maintenance reclaims it on expiry
     ABSENT = "absent"          # no record: a dispatch is owed
-    ENDED = "ended"            # failed, stopped, or canceled: RQ will not deliver it again
+    ENDED = "ended"            # RQ reported a terminal state without a registered execution
     ORPHANED = "orphaned"      # started without a registered execution, or another unowned status
     UNREADABLE = "unreadable"  # Redis failed; nothing is known
 
@@ -109,7 +109,7 @@ def _broker_state(connection, rq_id):
             return Broker.READY
         if status == JobStatus.SCHEDULED:
             return Broker.SCHEDULED
-        if status not in (JobStatus.STARTED, JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED):
+        if status not in (JobStatus.STARTED, JobStatus.FINISHED, JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED):
             return Broker.ORPHANED
         started_key = StartedJobRegistry(rq_job.origin, connection=connection).key
         registered = any(
@@ -213,8 +213,9 @@ def _fail_undelivered(job_id, connection, now):
     job.last_error = DELIVERY_FAILED_MESSAGE
     job.retry_at = None
     job.finished_at = now
-    document.status = DocumentStatus.FAILED
-    document.error_message = DELIVERY_FAILED_MESSAGE
+    if document.status == DocumentStatus.PENDING:
+        document.status = DocumentStatus.FAILED
+        document.error_message = DELIVERY_FAILED_MESSAGE
     db.session.add(AuditEvent(
         tenant_id=job.tenant_id, document_id=document_id, action="job.recovered",
         details={"job_id": job_id, "outcome": DocumentJobStatus.FAILED.value, "reason": "delivery_failed"},

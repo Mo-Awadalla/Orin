@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from uuid import uuid4
 import pytest
 from flask_migrate import upgrade
 from redis import Redis
-from rq import Queue, Retry
+from rq import Queue, Retry, SimpleWorker
 from rq.executions import Execution
 from rq.job import Job, JobStatus
 from sqlalchemy import create_engine, text
@@ -27,7 +28,13 @@ from orin.app.jobs import reconcile_jobs, redrive_job
 from orin.app.models import Document, DocumentJob, DocumentJobAttempt, DocumentStatus, ReviewStatus, Tenant
 from orin.app.models import DocumentJobStatus as Status
 from orin.app.processors.worker import StorageUnavailable, enqueue_rq
-from orin.intake import DocumentRecord
+from orin.config import Config
+from orin.intake import DocumentIntake
+
+
+SIGNED_AGREEMENT = (
+    b"Master Services Agreement\nSupplier: Juniper Reach LLC\nCustomer: Mallow Bay Inc.\n/s/ Avery Cole\n"
+)
 
 
 def offline_source(*args, **kwargs):
@@ -41,6 +48,7 @@ def recovery(tmp_path, monkeypatch):
     url = os.environ.get("ORIN_AGENT_TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set ORIN_AGENT_TEST_DATABASE_URL to a PostgreSQL test database")
+    monkeypatch.setattr(Config, "_instance", replace(Config.get(), RFDETR_MODEL_PATH="", SMALL_LM_ENABLED=False))
     base = make_url(url)
     assert base.get_backend_name() == "postgresql"
     schema = "recovery_" + uuid4().hex
@@ -202,7 +210,7 @@ def test_broker_retry_before_first_sql_claim_cannot_reuse_its_generation(recover
     assert [attempt.attempt_number for attempt in job.attempt_history] == [2, 3]
 
 
-def test_upgrade_recovers_a_queued_legacy_replacement_without_accepting_its_predecessor(recovery):
+def test_upgrade_settles_unattributed_legacy_delivery_without_reusing_an_attempt(recovery):
     _, queue = recovery
     job = new_job(status=Status.QUEUED, attempts=1)
     job.rq_job_id = rq_job_id(job.id)
@@ -210,9 +218,10 @@ def test_upgrade_recovers_a_queued_legacy_replacement_without_accepting_its_pred
     lost = queue.enqueue(*delivery_args, job_id=job.rq_job_id, retry=Retry(max=2, interval=[1, 2]))
     queue.remove(lost)
     lost.delete()
+    recorded_end = lost.created_at - timedelta(minutes=5)
     db.session.add(DocumentJobAttempt(
         job_id=job.id, attempt_number=1, status="abandoned", lease_token="legacy-first",
-        started_at=lost.created_at, finished_at=datetime.now(timezone.utc),
+        started_at=recorded_end - timedelta(minutes=1), finished_at=recorded_end,
         retryable=True, termination_reason="worker_lost",
     ))
     db.session.commit()
@@ -222,20 +231,21 @@ def test_upgrade_recovers_a_queued_legacy_replacement_without_accepting_its_pred
     db.session.refresh(job)
     assert (job.status, job.attempts) == (Status.QUEUED, 1)
 
-    with pytest.raises(StorageUnavailable):
-        replacement.perform()
-    replacement.perform()
+    worker = SimpleWorker([queue], connection=queue.connection)
+    assert worker.work(burst=True, max_jobs=1)
+    replacement.refresh()
+    assert replacement.get_status() == JobStatus.FINISHED
+    assert reconcile_jobs()["delivery_failed"] == 1
     db.session.refresh(job)
-    assert (job.status, job.attempts) == (Status.RETRY_SCHEDULED, 2)
-    with queue.connection.pipeline() as pipe:
-        replacement.retry(queue, pipe)
-        pipe.execute()
-    queue.scheduled_job_registry.requeue(replacement.id).perform()
-    db.session.refresh(job)
-    assert (job.status, job.attempts) == (Status.FAILED, 3)
-    assert [(a.attempt_number, a.status) for a in job.attempt_history] == [
-        (1, "abandoned"), (2, "retry_scheduled"), (3, "failed"),
-    ]
+    assert (job.status, job.failure_kind, job.attempts) == (Status.FAILED, "delivery_failed", 1)
+    assert job.document.status == DocumentStatus.FAILED
+    assert [(a.attempt_number, a.status) for a in job.attempt_history] == [(1, "abandoned")]
+    assert not queue.job_ids
+
+    child, created = redrive_job(job)
+    assert created and child.id != job.id and child.parent_job_id == job.id
+    enqueue_rq(child.id)
+    assert queue.job_ids == [child.rq_job_id]
 
 
 def test_scan_of_old_retry_cannot_release_new_delay(recovery, monkeypatch):
@@ -394,7 +404,8 @@ def test_superseded_publisher_cannot_write_or_clear_replacement_lease(recovery, 
 
     _, queue = recovery
     source = tmp_path / "source.txt"
-    source.write_bytes(b"synthetic agreement")
+    source.write_bytes(SIGNED_AGREEMENT)
+    record = DocumentIntake().analyze(str(source))
     job = new_job(Document(original_name="source.txt", stored_path=str(source)))
     first = enqueue_rq(job.id)
     entered = [threading.Event(), threading.Event()]
@@ -405,7 +416,7 @@ def test_superseded_publisher_cannot_write_or_clear_replacement_lease(recovery, 
         entered[n].set()
         assert resume[n].wait(8)
         vendor = ("Prior", "Replacement")[n]
-        return DocumentRecord(vendor, vendor, "MSA", "final", "", {}, {}, vendor)
+        return replace(record, vendor=vendor, clean_vendor=vendor, text_content=vendor)
 
     intake = SimpleNamespace(analyze=analyze,
                              generate_filename_from_original=lambda record, *a, **kw: record.vendor + ".txt")
@@ -453,7 +464,8 @@ def test_legacy_sibling_cannot_publish_after_human_review(recovery, tmp_path, mo
     db.session.add(reviewer)
     db.session.commit()
     source = tmp_path / "case.txt"
-    source.write_bytes(b"immutable synthetic record")
+    source.write_bytes(SIGNED_AGREEMENT)
+    record = DocumentIntake().analyze(str(source))
     doc = Document(tenant_id=tenant.id, original_name="case.txt", stored_path=str(source))
     prior = new_job(doc, tenant_id=tenant.id)
     sibling = new_job(doc, tenant_id=tenant.id)
@@ -467,7 +479,7 @@ def test_legacy_sibling_cannot_publish_after_human_review(recovery, tmp_path, mo
             analyzing.set()
             assert resume.wait(8)
         vendor = "Stale" if stale else "Current"
-        return DocumentRecord(vendor, vendor, "MSA", "final", "", {}, {}, vendor)
+        return replace(record, vendor=vendor, clean_vendor=vendor, text_content=vendor)
 
     intake = SimpleNamespace(analyze=analyze,
                              generate_filename_from_original=lambda record, *a, **kw: record.vendor + ".txt")
