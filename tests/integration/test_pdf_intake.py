@@ -1,4 +1,5 @@
 from contextlib import closing
+from dataclasses import replace
 from unittest.mock import MagicMock
 from zlib import compress
 
@@ -90,14 +91,38 @@ def _intake(renderer, ocr=None, detector=None):
     ocr.ocr_page.side_effect = ocr.image_to_text
     status = DocumentStatusClassifier()
     status.signature_detector = detector
-    lm = MagicMock()
-    lm.is_available.return_value = False
     return DocumentIntake(
         text_extractor=TextExtractor(ocr_backend=ocr, page_renderer=renderer),
         date_extractor=MagicMock(),
         status_classifier=status,
-        small_lm=lm,
     )
+
+
+@pytest.mark.parametrize("split_fields", [False, True])
+def test_invoice_evidence_cannot_use_a_field_from_the_next_pdf_page(tmp_path, monkeypatch, split_fields):
+    monkeypatch.setattr(Config, "_instance", replace(Config.get(), SMALL_LM_ENABLED=False))
+    heading = ["Tax Invoice", "Invoice number: FD-81"]
+    amount = "Amount due: $18.00"
+    pages = [(heading, None), ([amount], None)] if split_fields else [(heading + [amount], None)]
+    path = tmp_path / "NDA.pdf"
+    _write_pdf(path, pages)
+    ocr = MagicMock()
+    ocr.image_to_text.return_value = ""
+
+    record = _intake(_Renderer(), ocr).analyze(str(path))
+
+    assert record.error is None
+    assert amount in record.text_content
+    if split_fields:
+        assert record.doc_type == "NDA"
+        assert record.type_evidence.trace() == {
+            "state": "insufficient", "source_heading": None, "source_span": None,
+        }
+    else:
+        assert record.doc_type == "CONTRACT"
+        assert record.type_evidence.trace() == {
+            "state": "unsupported", "source_heading": "Tax Invoice", "source_span": "\n".join(heading + [amount]),
+        }
 
 
 def _visual(page, confidence, field=0):

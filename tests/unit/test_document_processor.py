@@ -385,6 +385,7 @@ class TestDocumentProcessor:
         processor = DocumentProcessor(input_path)
         file_path = str(temp_dir / "file.pdf")
         open(file_path, 'w').close()
+        from orin.identity import TypeEvidence
         from orin.intake import DocumentRecord
         record = DocumentRecord(
             vendor="Acme",
@@ -395,6 +396,7 @@ class TestDocumentProcessor:
             date_metadata={},
             signature_analysis={},
             text_content="test content",
+            type_evidence=TypeEvidence("insufficient"),
         )
         processor._create_metadata(file_path, record, "AGMT_Acme_masterServiceAgreement_001.pdf")
         meta_file = str(temp_dir / "file.metadata.json")
