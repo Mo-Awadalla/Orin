@@ -88,6 +88,7 @@ services:
       JOB_BACKEND: ${JOB_BACKEND:-rq}
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
       API_KEY: ${API_KEY:-change-me-in-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5000,http://localhost:5173}
       OCR_BACKEND: ${OCR_BACKEND:-tesseract}
       NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
       NVIDIA_API_BASE_URL: ${NVIDIA_API_BASE_URL:-https://integrate.api.nvidia.com/v1}

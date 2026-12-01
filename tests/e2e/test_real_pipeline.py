@@ -47,7 +47,8 @@ def wait_for_job(job_id, timeout=900):
 
 
 def test_real_signed_msa_smoke():
-    status, headers, uploaded = upload(FIXTURES / "Synthetic_Acme_LLC_scanned_signed_MSA.pdf")
+    source = FIXTURES / "Synthetic_Acme_LLC_scanned_signed_MSA.pdf"
+    status, headers, uploaded = upload(source)
     assert status == 201
     assert headers["X-Correlation-ID"] == "e2e-smoke-correlation"
     job = wait_for_job(uploaded["job_id"])
@@ -70,7 +71,7 @@ def test_real_signed_msa_smoke():
     assert detections and all(detection["source"] == "rfdetr" for detection in detections)
 
     _, download_headers, result = request(f"/api/v1/documents/{document['id']}/download")
-    assert result.startswith(b"%PDF")
+    assert result == source.read_bytes()
     assert document["generated_filename"] in download_headers.get("Content-Disposition", "")
 
 
