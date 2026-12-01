@@ -1,8 +1,10 @@
-"""Identify a contract only from its heading and explicit party declarations."""
+"""Ground document types and party identities in source text."""
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from itertools import chain, islice
+from typing import Literal
 
 _TITLES = {
     "master service agreement": "MSA",
@@ -68,6 +70,17 @@ _COVER_PARTIES_OR_DATE = re.compile(
     r"(?:the )?parties:?|(?:effective\s+)?date\s*[:=]\s*[a-z0-9, ./-]{1,40}", re.IGNORECASE,
 )
 _OPERATIVE_LANGUAGE = re.compile(r"\b(?:shall|must|will|hereby|agrees? to|undertakes? to)\b", re.IGNORECASE)
+
+_SOURCE_LINE = re.compile(r"[^\r\n\f]*(?:\r\n|[\r\n\f]|\Z)")
+_INVOICE_HEADINGS = {"invoice", "tax invoice"}
+_INVOICE_NUMBER = re.compile(
+    r"invoice (?:number|no\.?)\s*:\s*(?=[a-z0-9./_-]{0,39}[0-9])[a-z0-9][a-z0-9./_-]{0,39}", re.I,
+)
+_AMOUNT_DUE = re.compile(
+    r"amount due\s*:\s*(?:[$€£]\s*|(?:USD|EUR|GBP)\s+)?"
+    r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{2})?(?:\s+(?:USD|EUR|GBP))?", re.I,
+)
+_INVOICE_HEADER_FIELD = re.compile(r"(?:invoice date|due date|bill to|purchase order number)\s*:\s*\S.*", re.I)
 
 _SUPPLY_ROLES = {"vendor", "supplier", "provider", "service provider"}
 _SUPPLY_ROLE = r"(?:service\s+providers?|vendors?|suppliers?|providers?)"
@@ -165,6 +178,88 @@ def _party_fields(line: str) -> tuple[tuple[str, str | None], ...]:
 
 def _heading(line: str) -> str:
     return " ".join(line.lower().translate(_TITLE_HYPHENS).split())
+
+
+@dataclass(frozen=True)
+class TypeEvidence:
+    state: Literal["supported", "unsupported", "insufficient", "unreadable"]
+    doc_type: str | None = None
+    source_heading: str | None = None
+    source_span: str | None = None
+
+    @property
+    def requires_review(self) -> bool:
+        return self.state != "supported"
+
+    def trace(self) -> dict:
+        return {"state": self.state, "source_heading": self.source_heading, "source_span": self.source_span}
+
+
+def _opening_rows(source: str) -> Iterator[tuple[str, int]]:
+    limit = 1600
+    for match in islice(_SOURCE_LINE.finditer(source, endpos=min(len(source), limit + 1)), 16):
+        if match.end() > limit:
+            break
+        raw = match[0]
+        if line := raw.strip():
+            yield line, match.start() + len(raw) - len(raw.lstrip())
+        if raw.endswith("\f"):
+            break
+
+
+def _supported_title(heading: str) -> str | None:
+    title = _DRAFT_EDGES.sub("", heading)
+    if numbered := _NUMBERED_HEADING.fullmatch(title):
+        title = numbered["title"]
+    return _TITLES.get(title)
+
+
+def attribute_type(text: str, *, first_page: str | None = None) -> TypeEvidence:
+    """Use the opening source only; a missing title does not establish an outside document."""
+    if not any(char.isalnum() for char in text):
+        return TypeEvidence("unreadable")
+
+    source = text if first_page is None else first_page
+    rows = _opening_rows(source)
+    first, start = next(((line, pos) for line, pos in rows if _heading(line) not in _BANNERS), ("", 0))
+    has_letterhead = _COVER_HEADER.fullmatch(first) and not (_COVER_BUNDLE.search(first) or _COVER_SECTION.match(first))
+    if has_letterhead:
+        first, start = next(rows, ("", 0))
+    heading = _heading(first)
+    doc_type = _supported_title(heading)
+    invoice = not has_letterhead and heading in _INVOICE_HEADINGS
+    if not doc_type and not invoice:
+        return TypeEvidence("insufficient")
+
+    end = start + len(first)
+    invoice_number = amount_due = False
+    for line, pos in rows:
+        name = _heading(line)
+        other_type = _supported_title(name)
+        if (other_type and other_type != doc_type) or name in _INVOICE_HEADINGS:
+            return TypeEvidence("insufficient")
+        if other_type:
+            continue
+        if invoice and _INVOICE_NUMBER.fullmatch(line):
+            if invoice_number:
+                return TypeEvidence("insufficient")
+            invoice_number = True
+        elif invoice and _AMOUNT_DUE.fullmatch(line):
+            if amount_due:
+                return TypeEvidence("insufficient")
+            amount_due = True
+        elif (_FIELD.match(line) or _COVER_RECORD.fullmatch(line) or _COVER_PARTIES_OR_DATE.fullmatch(line)
+              or (invoice and _INVOICE_HEADER_FIELD.fullmatch(line))):
+            continue
+        else:
+            break
+        end = pos + len(line)
+
+    if doc_type:
+        return TypeEvidence("supported", doc_type, first, first)
+    if invoice_number and amount_due:
+        return TypeEvidence("unsupported", source_heading=first, source_span=source[start:end])
+    return TypeEvidence("insufficient")
 
 
 def _nonempty_lines(text: str) -> Iterator[tuple[str, bool]]:

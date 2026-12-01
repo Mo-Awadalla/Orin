@@ -406,7 +406,7 @@ npm run e2e
 
 This system was productized from a script originally built for processing large volumes of legal contracts containing privileged party names, signatures, and sensitive terms. The architecture reflects lessons learned from that domain:
 
-- **Document identity and execution are separate decisions.** Source party roles determine the supplier regardless of document title. The local model can help classify the document type but cannot assign a supplier. Orin uses the PDF text layer when it contains the document body and uses OCR for scans. Signature analysis inspects trailing pages and a bounded number of earlier pages with execution fields. The same evidence determines routing and appears in the document detail. Orin does not verify cryptographic signatures or whether every required party executed the document.
+- **Document type, supplier and execution are separate decisions.** An unambiguous opening heading can establish a supported type. A recognized outside document, such as an invoice with a number and amount due, goes to review. A suggested type from the filename, rules, or local model requires review when the source does not establish the type. Source party roles determine the supplier regardless of document title. Orin uses the PDF text layer when it contains the document body and uses OCR for scans. Signature analysis inspects trailing pages and a bounded number of earlier pages with execution fields. The same evidence determines routing and appears in the document detail. Orin does not verify cryptographic signatures or whether every required party executed the document.
 
 - **Local document processing.** The default OCR, classification, and signature detection run locally. Model-backed agent features are separate and can send authorized evidence to the configured endpoint.
 
@@ -414,7 +414,7 @@ This system was productized from a script originally built for processing large 
 
 - **Pluggable backend architecture** — The `OCRBackend` abstract base class and `NvidiaOCRBackend` stub are wired so you can swap in a GPU-backed OCR backend without touching the pipeline. Same pattern for storage: swap `LocalStorageBackend` for S3 or GCS with zero pipeline changes.
 
-- **Retention category mapping** — Auto-assigns retention policies (long_term, indefinite, short_term, tied_to_parent) to support records-management and destruction-scheduling workflows.
+- **Retention category mapping.** Orin applies a retention policy only when the source establishes a supported type. Otherwise, retention requires review.
 
 - **Stateless intake pipeline.** `DocumentIntake.analyze(file_path, original_name=...)` returns a `DocumentRecord`. The original name can inform type and date fallbacks, not vendor identity. The caller moves files and persists metadata.
 

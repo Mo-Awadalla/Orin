@@ -7,12 +7,18 @@ The benchmark compares the pre-upgrade single worker at revision `19f0b63` with 
 Each configuration gets one warm-up document followed by batches of 10, 50, and 100 synthetic PDFs. The external HTTP driver records:
 
 - revision and image identity, host CPU/RAM/OS, and dependency versions;
-- fixture mix and configured/observed concurrency;
+- fixture mix, configured worker count, and `concurrency_qualification` from committed attempt history;
 - documents/minute, queue-drain time, and average/p95 processing and end-to-end latency;
 - average/peak app-and-worker CPU and RSS;
 - retries, failures, unique result identities, and successful PDF downloads.
 
-Timing is informational. A run fails when the queue does not drain, a job fails, observed concurrency exceeds its bound, result identities are duplicated, or a successful document cannot be downloaded as a PDF.
+Timing is informational. A run fails when the queue does not drain, a job fails, result identities are duplicated, or a successful document cannot be downloaded as a PDF.
+
+Current RQ batches also fail unless their attempt history proves the configured concurrency. A two-worker batch needs completed attempts from two different jobs and two named workers that overlap for positive time. A one-worker batch needs one positive completed interval. The driver checks the upper bound across all worker-finished attempts, including retries. Intervals that only touch do not overlap. Missing or invalid records and recovery-closed attempts cannot prove the bound.
+
+The raw JSON records the qualification `status`, any `reason`, the `peak_attempts` supported by the available evidence, and a `witness` when the batch proves the configured count or exceeds it. The witness includes the overlap window and each attempt's job ID, attempt number, worker, and UTC interval. `maximum_observed_concurrency` is a serial polling diagnostic, not a simultaneous count or a pass condition. A failed run does not report `documents_per_minute`.
+
+Only the one-worker baseline at `19f0b63` may report `historical_unverified` without failing for missing attempt history. Its durable peak and witness are `null`. The baseline still reports measured timing when the remaining checks pass.
 
 ## Reproducible procedure
 
@@ -125,7 +131,7 @@ For buyer-first, rotated party labels, ambiguous vendors, and ink outside signin
 
 No throughput claim is published until all nine comparison runs have been collected on the same host. Replace `pending` only with values computed from the checked-in raw JSON; never use estimates or results from different machines.
 
-| Configuration | Batch | Docs/min | Avg / p95 processing | Avg / p95 E2E | Drain | Max concurrency | Result |
+| Configuration | Batch | Docs/min | Avg / p95 processing | Avg / p95 E2E | Drain | Durable peak | Result |
 |---|---:|---:|---:|---:|---:|---:|---|
 | Baseline `19f0b63`, 1 worker | 10/50/100 | pending | pending | pending | pending | pending | pending |
 | Upgraded, 1 worker | 10/50/100 | pending | pending | pending | pending | pending | pending |

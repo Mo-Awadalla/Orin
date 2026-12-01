@@ -6,10 +6,12 @@ from unittest.mock import MagicMock, patch, mock_open
 import pytest
 
 import orin as ld
+from orin.backends.rfdetr_signature import Detection
 from orin.config import Config
 from orin.extractors import TextExtractor
 from orin.classifiers import DocumentTypeClassifier, DocumentStatusClassifier
 from orin.dates import DateExtractor
+from orin.naming import enhanced_filename
 from orin.processor import DocumentProcessor
 from orin.utils import normalize_vendor_name, clean_vendor_for_filename
 
@@ -161,7 +163,7 @@ class TestDocumentStatusClassifier:
         pages.text.return_value = ""
         dsc = DocumentStatusClassifier()
         dsc.signature_detector = MagicMock()
-        dsc.signature_detector.detect.return_value = [{"page": 0, "confidence": 0.97, "bbox": [10, 10, 60, 25]}]
+        dsc.signature_detector.detect.return_value = {1: (Detection(0.97, (10, 10, 60, 25)),)}
 
         status, evidence = dsc.analyze_signatures("", page_session=pages)
         assert status == "supporting"
@@ -353,15 +355,8 @@ class TestDocumentProcessor:
         processor = DocumentProcessor(input_path, vendor_master_list=["Acme", "Beta"])
         assert processor.intake.vendor_master_list == ["Acme", "Beta"]
 
-    def test_generate_enhanced_filename(self, temp_dir):
-        input_path = str(temp_dir / "input")
-        processor = DocumentProcessor(input_path)
-        fn = processor.intake._enhanced_filename("AcmeCorp", "MSA", "old.pdf", 1)
-        assert "AcmeCorp" in fn
-        assert "AGMT" in fn
-        assert "masterServiceAgreement" in fn
-        assert "001" in fn
-        assert ".pdf" in fn
+    def test_generate_enhanced_filename(self):
+        assert enhanced_filename("AcmeCorp", "MSA", "old.pdf", 1) == "AGMT_AcmeCorp_masterServiceAgreement_001.pdf"
 
     def test_generate_simple_filename(self, temp_dir):
         input_path = str(temp_dir / "input")
@@ -390,6 +385,7 @@ class TestDocumentProcessor:
         processor = DocumentProcessor(input_path)
         file_path = str(temp_dir / "file.pdf")
         open(file_path, 'w').close()
+        from orin.identity import TypeEvidence
         from orin.intake import DocumentRecord
         record = DocumentRecord(
             vendor="Acme",
@@ -400,6 +396,7 @@ class TestDocumentProcessor:
             date_metadata={},
             signature_analysis={},
             text_content="test content",
+            type_evidence=TypeEvidence("insufficient"),
         )
         processor._create_metadata(file_path, record, "AGMT_Acme_masterServiceAgreement_001.pdf")
         meta_file = str(temp_dir / "file.metadata.json")
