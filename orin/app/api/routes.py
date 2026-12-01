@@ -71,6 +71,12 @@ def _get_doc_or_404(doc_id):
     return doc
 
 
+def _job_query():
+    return _doc_query().join(DocumentJob, DocumentJob.document_id == Document.id).filter(
+        DocumentJob.tenant_id.is_not_distinct_from(Document.tenant_id)
+    ).with_entities(DocumentJob)
+
+
 def _doc_to_dict(doc):
     return {
         "id": doc.id,
@@ -444,11 +450,7 @@ def upload_file():
 @api_bp.route("/jobs/<int:job_id>")
 @auth_required()
 def job_status(job_id):
-    query = DocumentJob.query.filter(DocumentJob.id == job_id)
-    tenant_id = current_tenant_id()
-    if tenant_id:
-        query = query.filter(DocumentJob.tenant_id == tenant_id)
-    job = query.first()
+    job = _job_query().filter(DocumentJob.id == job_id).first()
     if not job:
         return jsonify({"error": "Job not found"}), 404
     return jsonify(_job_to_dict(job))
@@ -457,17 +459,15 @@ def job_status(job_id):
 @api_bp.route("/jobs/<int:job_id>/retry", methods=["POST"])
 @auth_required([UserRole.ADMIN])
 def retry_job(job_id):
-    query = DocumentJob.query.filter(DocumentJob.id == job_id)
-    tenant_id = current_tenant_id()
-    if tenant_id:
-        query = query.filter(DocumentJob.tenant_id == tenant_id)
-    job = query.first()
+    job = _job_query().filter(DocumentJob.id == job_id).first()
     if not job:
         return jsonify({"error": "Job not found"}), 404
     try:
         child, created = redrive_job(job)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 409
+    if (child.document_id, child.tenant_id) != (job.document_id, job.tenant_id):
+        return jsonify({"error": "Job not found"}), 404
     return jsonify(_job_to_dict(child)), 201 if created else 200
 
 
