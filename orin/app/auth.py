@@ -45,6 +45,12 @@ def load_download_token(token: str) -> dict | None:
         return None
     if not isinstance(data, dict) or "document_id" not in data:
         return None
+    tenant_id, user_id = data.get("tenant_id"), data.get("user_id")
+    if user_id is None:
+        return data if tenant_id is None else None
+    user = db.session.get(User, user_id)
+    if user is None or not user.is_active or user.tenant_id != tenant_id:
+        return None
     return data
 
 
