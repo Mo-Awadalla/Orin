@@ -295,8 +295,6 @@ def test_party_name_at_start_of_line_does_not_open_an_example_section():
 
 
 class _Predictions:
-    """The box and confidence arrays RF-DETR predicts for one rendered page."""
-
     def __init__(self, *found, confidence=None):
         self.xyxy = np.array([box for box, _ in found], dtype=float).reshape(-1, 4)
         self.confidence = np.array([c for _, c in found] if confidence is None else confidence, dtype=float)

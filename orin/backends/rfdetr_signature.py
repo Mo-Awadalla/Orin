@@ -72,7 +72,6 @@ class RFDETRSignatureBackend(SignatureDetectorBackend):
         return "rfdetr"
 
     def detect(self, images: Mapping[int, object]) -> dict[int, tuple[Detection, ...]]:
-        """Detect handwritten signatures on rendered pages keyed by one-based source page."""
         if not self.is_available():
             return {}
 
