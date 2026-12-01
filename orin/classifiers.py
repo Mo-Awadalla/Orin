@@ -102,26 +102,34 @@ class DocumentStatusClassifier:
         status, _analysis = self.analyze_signatures(text_content, file_path=file_path)
         return status
 
-    def _detect_visual(self, pages, numbers, illustrative_contexts=None):
-        rendered = [(n, image) for n in numbers if (image := pages.render(n)) is not None]
+    def _detect_visual(self, pages, numbers, illustrative_contexts):
+        rendered = {n: image for n in numbers if (image := pages.render(n)) is not None}
         if not rendered:
             return [], []
-        proposals = self.signature_detector.detect([image for _, image in rendered])
+        inspected = self.signature_detector.detect(rendered)
+        threshold = Config.get().RFDETR_HIGH_CONFIDENCE_THRESHOLD
         findings = []
-        fields = {}
-        contexts = illustrative_contexts or {}
-        for proposal in proposals:
-            number, image = rendered[proposal["page"]]
-            if number not in fields:
-                fields[number] = ExecutionPage(
-                    image, pages.layout_words(number),
-                    illustrative_context=contexts.get(number, False),
-                )
-            disposition, reason = fields[number].assess(proposal["bbox"])
-            if disposition == "confirmed" and proposal["confidence"] < Config.get().RFDETR_HIGH_CONFIDENCE_THRESHOLD:
-                disposition, reason = "unresolved", "below_auto_filing_confidence"
-            findings.append((disposition, reason, {**proposal, "page": number - 1}))
-        return findings, [n - 1 for n, _ in rendered]
+        checked = []
+        for number, image in rendered.items():
+            detections = inspected.get(number)
+            if detections is None:
+                continue
+            checked.append(number - 1)
+            if not detections:
+                continue
+            field = ExecutionPage(
+                image, pages.layout_words(number),
+                illustrative_context=illustrative_contexts.get(number, False),
+            )
+            for detection in detections:
+                disposition, reason = field.assess(detection.bbox)
+                if disposition == "confirmed" and detection.confidence < threshold:
+                    disposition, reason = "unresolved", "below_auto_filing_confidence"
+                findings.append((disposition, reason, {
+                    "page": number - 1, "confidence": detection.confidence,
+                    "bbox": list(detection.bbox), "source": "rfdetr",
+                }))
+        return findings, checked
 
     def get_signature_analysis(self, content, file_path=None) -> Dict[str, Any]:
         """Return the published signature evidence for a document."""

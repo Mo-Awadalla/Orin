@@ -8,6 +8,7 @@ import pypdfium2
 import pytest
 from PIL import Image, ImageDraw
 
+from orin.backends.rfdetr_signature import Detection
 from orin.classifiers import DocumentStatusClassifier
 from orin.config import Config
 from orin.extractors import PageRenderer, TextExtractor
@@ -129,6 +130,18 @@ def _visual(page, confidence, field=0):
     return {"page": page, "confidence": confidence, "bbox": [75, y-16, 127, y+3], "source": "rfdetr"}
 
 
+def _mark(confidence, field=0):
+    y = 80 + 35 * field
+    return Detection(confidence, (75, y-16, 127, y+3))
+
+
+def _detector(pages):
+    """Inspect every rendered page; `pages` maps one-based page numbers to their detections."""
+    detector = MagicMock()
+    detector.detect.side_effect = lambda images: {n: tuple(pages.get(n, ())) for n in images}
+    return detector
+
+
 @pytest.mark.parametrize("layer", [[BATES], [BATES, "", "", "", "", "1"]])
 def test_mixed_pdf_uses_native_body_and_reuses_scan_render(tmp_path, monkeypatch, layer):
     path = tmp_path / "mixed.pdf"
@@ -137,8 +150,7 @@ def test_mixed_pdf_uses_native_body_and_reuses_scan_render(tmp_path, monkeypatch
     monkeypatch.setattr(pdfplumber, "open", real_open)
     ocr = MagicMock()
     ocr.image_to_text.side_effect = lambda image: SCAN if image.getpixel((1, 319))[0] == 192 else "wrong page"
-    detector = MagicMock()
-    detector.detect.return_value = [_visual(1, 0.84)]
+    detector = _detector({2: [_mark(0.84)]})
     renderer = _Renderer()
     intake = _intake(renderer, ocr, detector)
 
@@ -157,8 +169,7 @@ def test_mixed_pdf_uses_native_body_and_reuses_scan_render(tmp_path, monkeypatch
 def test_render_failure_does_not_shift_page_ids_or_discard_late_evidence(tmp_path):
     path = tmp_path / "continued.pdf"
     _write_pdf(path, [([NATIVE], None)] * 7, marks={3: 6, 7: 1})
-    detector = MagicMock()
-    detector.detect.return_value = [_visual(0, 0.54, field) for field in range(6)] + [_visual(3, 0.86)]
+    detector = _detector({3: [_mark(0.54, field) for field in range(6)], 7: [_mark(0.86)]})
     renderer = _Renderer(skipped=(4,))
     record = _intake(renderer, detector=detector).analyze(str(path))
 
@@ -183,7 +194,9 @@ def test_replaced_pdf_at_same_path_uses_current_ocr_and_marks(tmp_path):
     ocr = MagicMock()
     ocr.image_to_text.side_effect = lambda image: texts[image.getpixel((1, 319))[0]]
     detector = MagicMock()
-    detector.detect.side_effect = lambda images: [_visual(0, 0.85)] if images[0].getpixel((1, 319))[0] == 176 else []
+    detector.detect.side_effect = lambda images: {
+        n: (_mark(0.85),) if image.getpixel((1, 319))[0] == 176 else () for n, image in images.items()
+    }
     intake = _intake(_Renderer(), ocr, detector)
 
     first = intake.analyze(str(path))
@@ -200,8 +213,7 @@ def test_one_visual_mark_below_count_floor_and_independent_electronic_signature(
     path = tmp_path / "below_minimum.pdf"
     lines = [NATIVE, "By: /s/ Dana Wells" if signed else "Execution date: ____________"]
     _write_pdf(path, [(lines, None)], marks={1: 1})
-    detector = MagicMock()
-    detector.detect.return_value = [_visual(0, 0.81)]
+    detector = _detector({1: [_mark(0.81)]})
 
     record = _intake(_Renderer(), detector=detector).analyze(str(path))
 
@@ -217,8 +229,7 @@ def test_one_visual_mark_below_count_floor_and_independent_electronic_signature(
 def test_middle_execution_fields_before_long_schedules_get_visual_inspection(tmp_path):
     path = tmp_path / "schedules.pdf"
     _write_pdf(path, [([NATIVE], None)] * 11, marks={4: 1})
-    detector = MagicMock()
-    detector.detect.return_value = [_visual(0, 0.89)]
+    detector = _detector({4: [_mark(0.89)]})
     renderer = _Renderer()
     record = _intake(renderer, detector=detector).analyze(str(path))
     assert record.status == "final"
@@ -229,8 +240,7 @@ def test_middle_execution_fields_before_long_schedules_get_visual_inspection(tmp
 def test_middle_scanned_pages_without_text_preclude_complete_negative(tmp_path):
     path = tmp_path / "scanned-schedules.pdf"
     _write_pdf(path, [([NATIVE], None)] * 2 + [([], (255, SCAN))] + [([NATIVE], None)] * 5)
-    detector = MagicMock()
-    detector.detect.return_value = []
+    detector = _detector({})
     ocr = MagicMock()
     ocr.image_to_text.return_value = SCAN
     record = _intake(_Renderer(), detector=detector, ocr=ocr).analyze(str(path))
@@ -306,8 +316,7 @@ def test_middle_scan_with_a_bates_stamp_is_not_a_verified_unsigned_page(tmp_path
     front = [([NATIVE], None)] * cfg.SMALL_LM_INITIAL_PAGES
     tail = [([NATIVE], None)] * cfg.SIGNATURE_PAGES
     _write_pdf(path, front + [([BATES], (192, SCAN))] + tail)
-    detector = MagicMock()
-    detector.detect.return_value = []
+    detector = _detector({})
     intake = _intake(_Renderer(), MagicMock(), detector)
     with intake.text_extractor.page_session(str(path)) as pages:
         status, evidence = intake.status_classifier.analyze_signatures("", page_session=pages)
@@ -351,14 +360,13 @@ def test_execution_section_binds_only_its_own_entry_space(tmp_path, placement, h
         contents += f"q 1.5 w {x} {y} m {x+8} {y+18} {x+20} {y-2} {x+36} {y+5} c S Q\n".encode()
     page = 4 if placement == "middle" else 1
     _write_pdf(path, [([NATIVE], None)] * (10 if placement == "middle" else 1), page_content={page: contents})
-    detector = MagicMock()
     box = [x-2, 320-y-19, x+38, 320-y+5] if placement != "rule_only" else [87, 196, 442, 204]
-    proposal = {"page": 0, "bbox": box, "confidence": .9}
-    detector.detect.return_value = [proposal]
+    detector = _detector({page: [Detection(.9, tuple(box))]})
 
     record = _intake(_Renderer(), detector=detector).analyze(str(path))
 
     assert record.error is None and record.status == expected
-    assert record.signature_analysis["detections"] == ([{**proposal, "page": page-1}] if expected == "final" else [])
+    published = [{"page": page-1, "confidence": .9, "bbox": box, "source": "rfdetr"}]
+    assert record.signature_analysis["detections"] == (published if expected == "final" else [])
     if expected == "supporting" and placement != "rule_only":
         assert record.signature_analysis["review_required"]

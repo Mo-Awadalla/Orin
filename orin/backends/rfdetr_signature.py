@@ -2,7 +2,16 @@
 import logging
 import os
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Detection:
+    """One visual signature proposal in rendered-page pixels."""
+
+    confidence: float
+    bbox: tuple[float, float, float, float]
 
 
 class SignatureDetectorBackend(ABC):
@@ -14,11 +23,12 @@ class SignatureDetectorBackend(ABC):
         ...
 
     @abstractmethod
-    def detect(self, images: list, page_offset: int = 0) -> List[Dict[str, Any]]:
-        """Run inference on PIL Images.
+    def detect(self, images: Mapping[int, object]) -> dict[int, tuple[Detection, ...]]:
+        """Run inference on rendered PIL Images keyed by one-based source page.
 
-        Returns list of dicts: {"page": int, "confidence": float, "bbox": [x1,y1,x2,y2], "source": str}
-        Only detections above the configured threshold are returned.
+        Returns only the pages that were inspected. An empty tuple means the page
+        was inspected and nothing above the threshold was found. A page absent from
+        the result was not searched.
         """
         ...
 
@@ -61,38 +71,20 @@ class RFDETRSignatureBackend(SignatureDetectorBackend):
     def name(self) -> str:
         return "rfdetr"
 
-    def detect(self, images: list, page_offset: int = 0) -> List[Dict[str, Any]]:
-        """Detect handwritten signatures in a list of PIL Images.
-
-        Args:
-            images: PIL Images for the pages to inspect (e.g. last 5 pages).
-            page_offset: 0-indexed page number of images[0] in the source document.
-
-        Returns:
-            Detections above self._threshold, each as:
-            {"page": int, "confidence": float, "bbox": [x1, y1, x2, y2], "source": "rfdetr"}
-        """
+    def detect(self, images: Mapping[int, object]) -> dict[int, tuple[Detection, ...]]:
         if not self.is_available():
-            return []
+            return {}
 
-        results = []
-        for i, img in enumerate(images):
-            page_num = page_offset + i
+        inspected = {}
+        for page, image in images.items():
             try:
-                dets = self._model.predict(
-                    img,
-                    threshold=self._threshold,
-                    include_source_image=False,
+                dets = self._model.predict(image, threshold=self._threshold, include_source_image=False)
+                if dets is None:
+                    raise ValueError("model returned no prediction")
+                inspected[page] = tuple(
+                    Detection(round(float(confidence), 4), tuple(round(float(v), 2) for v in box))
+                    for box, confidence in zip(dets.xyxy, dets.confidence, strict=True)
                 )
-                if dets is None or len(dets) == 0:
-                    continue
-                for j in range(len(dets.xyxy)):
-                    results.append({
-                        "page": page_num,
-                        "confidence": round(float(dets.confidence[j]), 4),
-                        "bbox": [round(v, 2) for v in dets.xyxy[j].tolist()],
-                        "source": "rfdetr",
-                    })
             except Exception as exc:
-                logging.warning(f"RF-DETR inference failed on page {page_num}: {exc}")
-        return results
+                logging.warning(f"RF-DETR inference failed on page {page}: {exc}")
+        return inspected

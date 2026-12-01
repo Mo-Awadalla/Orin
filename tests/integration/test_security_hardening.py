@@ -1,7 +1,10 @@
 """Security hardening tests: signed downloads, rate limits, headers."""
 import io
 
+from itsdangerous.timed import TimestampSigner
+
 from orin.app import create_app
+from orin.app.auth import issue_download_token
 from orin.app.extensions import db
 from orin.app.models import Tenant, User, UserRole
 from orin.config import Config
@@ -38,6 +41,30 @@ def _upload(client, token, name="Acme_NDA.txt", body=b"Acme NDA digitally signed
     )
     assert response.status_code == 201
     return response.get_json()["id"]
+
+
+def _add_user(app, email, tenant_slug="default"):
+    with app.app_context():
+        tenant = Tenant.query.filter_by(slug=tenant_slug).first()
+        if tenant is None:
+            tenant = Tenant(name=f"Tenant {tenant_slug}", slug=tenant_slug)
+            db.session.add(tenant)
+            db.session.flush()
+        user = User(tenant_id=tenant.id, email=email, name="Reviewer", role=UserRole.REVIEWER)
+        user.set_password("password123")
+        db.session.add(user)
+        db.session.commit()
+        return user.id
+
+
+def _mint(client, doc_id, token):
+    response = client.post(f"/api/v1/documents/{doc_id}/download-token", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    return response.get_json()["download_token"]
+
+
+def _download(client, doc_id, download_token):
+    return client.get(f"/api/v1/documents/{doc_id}/download", query_string={"download_token": download_token})
 
 
 def test_unauthenticated_download_token_mint_fails(tmp_path, monkeypatch):
@@ -95,6 +122,103 @@ def test_cross_tenant_download_token_and_mint_fail(tmp_path, monkeypatch):
 
     denied_download = client.get(f"/api/v1/documents/{other_doc_id}/download?download_token={download_token}")
     assert denied_download.status_code == 401
+
+
+def test_download_token_denied_after_issuing_user_is_deactivated(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    doc_id = _upload(client, _login(client))
+    user_id = _add_user(app, "reviewer@example.com")
+    download_token = _mint(client, doc_id, _login(client, "reviewer@example.com"))
+
+    with app.app_context():
+        db.session.get(User, user_id).is_active = False
+        db.session.commit()
+
+    assert _download(client, doc_id, download_token).status_code == 401
+
+
+def test_download_token_denied_after_issuing_user_leaves_tenant(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    doc_id = _upload(client, _login(client))
+    user_id = _add_user(app, "reviewer@example.com")
+    download_token = _mint(client, doc_id, _login(client, "reviewer@example.com"))
+
+    with app.app_context():
+        other = Tenant(name="Other Tenant", slug="other")
+        db.session.add(other)
+        db.session.flush()
+        db.session.get(User, user_id).tenant_id = other.id
+        db.session.commit()
+
+    assert _download(client, doc_id, download_token).status_code == 401
+
+
+def test_download_token_denied_when_issuing_user_no_longer_exists(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    doc_id = _upload(client, _login(client))
+    with app.app_context():
+        tenant_id = Tenant.query.filter_by(slug="default").one().id
+        download_token = issue_download_token(doc_id, tenant_id, 9999)
+
+    assert _download(client, doc_id, download_token).status_code == 401
+
+
+def test_unbound_tenant_download_token_is_rejected(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    doc_id = _upload(client, _login(client))
+    with app.app_context():
+        tenant_id = Tenant.query.filter_by(slug="default").one().id
+        download_token = issue_download_token(doc_id, tenant_id, None)
+
+    assert _download(client, doc_id, download_token).status_code == 401
+
+
+def test_expired_download_token_is_rejected(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, DOWNLOAD_TOKEN_TTL_SECONDS="60")
+    client = app.test_client()
+    token = _login(client)
+    doc_id = _upload(client, token)
+    download_token = _mint(client, doc_id, token)
+    issued_at = TimestampSigner.get_timestamp
+
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: issued_at(self) + 61)
+
+    assert _download(client, doc_id, download_token).status_code == 401
+
+
+def test_tampered_download_token_is_rejected(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    token = _login(client)
+    doc_id = _upload(client, token)
+    download_token = _mint(client, doc_id, token)
+
+    assert _download(client, doc_id, download_token[:-2] + "xx").status_code == 401
+    assert _download(client, doc_id, "not-a-token").status_code == 401
+
+
+def test_tenantless_api_key_download_token_still_downloads(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, API_KEY="integration-key")
+    client = app.test_client()
+    upload = client.post(
+        "/api/v1/upload",
+        headers={"X-API-Key": "integration-key"},
+        data={"file": (io.BytesIO(b"Integration NDA body"), "Integration_NDA.txt")},
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 201
+    doc_id = upload.get_json()["id"]
+
+    mint = client.post(f"/api/v1/documents/{doc_id}/download-token", headers={"X-API-Key": "integration-key"})
+    assert mint.status_code == 200
+
+    download = _download(client, doc_id, mint.get_json()["download_token"])
+    assert download.status_code == 200
+    assert download.data == b"Integration NDA body"
 
 
 def test_auth_rate_limit_can_block_when_set_low(tmp_path, monkeypatch):
