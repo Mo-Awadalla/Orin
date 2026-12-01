@@ -39,6 +39,7 @@ RESOLVED_ITEM = "The room booking was confirmed and is resolved."
 UNCERTAIN_ITEM = "The hearing index may already have been filed."
 OTHER_UNCERTAIN_ITEM = "The delivery notice might have been sent."
 MIXED_DIGEST = "Prepare an open-items report without quoting resolved items."
+TWO_SOURCE_DIGEST = "Report the open signature item from each filing source."
 PREVIOUS_DECISION = "The filing decision is to wait for review."
 CURRENT_DECISION = "The filing decision is to proceed on Friday."
 NEXT_DECISION = "The filing decision is to wait for Monday."
@@ -157,6 +158,17 @@ def provider(monkeypatch):
                     {"ref": passage["ref"], "quote": f"{OPEN_ITEM}\n{RESOLVED_ITEM}", "status": "open"},
                     {"ref": passage["ref"], "quote": RESOLVED_ITEM, "status": "resolved"},
                 ]}
+            elif goal == TWO_SOURCE_DIGEST:
+                passages = {row["ref"]: row for row in results if "text" in row}
+                if not results:
+                    tool, args = "search_documents", {"query": "after:"}
+                elif unread := next((row for row in results[0]["results"] if row["ref"] not in passages), None):
+                    tool, args = "read_passage", {"ref": unread["ref"]}
+                else:
+                    tool, args = "report_open_items", {"items": [
+                        {"ref": ref, "quote": OPEN_ITEM, "status": "open"}
+                        for ref, row in passages.items() if OPEN_ITEM in row["text"]
+                    ]}
             elif goal == REVIEWED_DIGEST and any("text" in row for row in results):
                 passage = next(row for row in results if "text" in row)
                 tool = "report_open_items"
@@ -867,6 +879,27 @@ def test_open_item_digest_withholds_a_resolved_excerpt_nested_in_an_open_excerpt
         task_id = run["task_id"]
         wait_for_weekly_retry(client, owner, task_id, requests, after_requests=2)
         assert client.get(f"{TASKS}/{task_id}", headers=owner).json["result"] is None
+
+
+def test_open_item_digest_keeps_identical_excerpts_from_different_sources(agent_app, standing_watch, provider):
+    client, owner, _, doc, companion = agent_app
+    _, _, _, edit, create = standing_watch
+    edit(review_notes=OPEN_ITEM)
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == companion).values(
+            status=DocumentStatus.COMPLETED, scan_status=ScanStatus.CLEAN, extracted_text=OPEN_ITEM,
+        ))
+    observe = create(TWO_SOURCE_DIGEST, {
+        "kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC",
+    }, report_mode="open_items", source_document_ids=[doc, companion])
+    with worker("watches"), worker():
+        record, (run,) = observe()
+        result = wait_for(client, owner, run["task_id"], "completed")["result"]
+    citations = result["citations"]
+    assert sorted(citation["document_id"] for citation in citations) == sorted((doc, companion))
+    assert all(citation["quote"] == OPEN_ITEM for citation in citations)
+    runs = client.get(f"/api/v1/watches/{record['id']}/runs", headers=owner).json["runs"]
+    assert runs[0]["outcome"] == "report" and runs[0]["report"] == result["text"]
 
 
 def make_weekly_retry_due(client, task_id, started):

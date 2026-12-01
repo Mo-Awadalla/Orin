@@ -206,8 +206,9 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         tool = "report_open_items"
         citations = _verified_citations(task, evidence, action.items) if open_items else None
         if citations is None or any(
-            left.quote in right.quote or right.quote in left.quote
-            for left, right in combinations(action.items, 2)
+            left["document_id"] == right["document_id"]
+            and (left["quote"] in right["quote"] or right["quote"] in left["quote"])
+            for left, right in combinations(citations, 2)
         ):
             _reject(task, step, tool)
             return
