@@ -4,7 +4,7 @@ import pytest
 
 from orin.app import create_app
 from orin.app.extensions import db
-from orin.app.models import Document, ReviewStatus, Tenant, User, UserRole
+from orin.app.models import Document, DocumentJob, DocumentJobStatus, ReviewStatus, Tenant, User, UserRole
 from orin.config import Config
 
 
@@ -186,3 +186,96 @@ def test_api_key_cannot_cross_tenant_or_use_role_protected_document_mutation(tmp
         json={"document_type": "NDA"},
     )
     assert mutation.status_code == 403
+
+
+TENANT_DOC, OTHER_DOC, OPEN_DOC = 9101, 9102, 9103
+OWN_JOB, OTHER_TENANT_JOB, JOB_CLAIMS_OWN_TENANT_ON_OTHER_DOC, NULL_JOB_ON_TENANT_DOC = 9201, 9202, 9203, 9204
+OPEN_JOB, TENANT_JOB_ON_OPEN_DOC = 9205, 9206
+PARENT_WITH_FOREIGN_CHILD, FOREIGN_CHILD, PARENT_WITH_OWN_CHILD, OWN_CHILD = 9207, 9208, 9209, 9210
+
+
+def _seed_job_scope(app):
+    with app.app_context():
+        own_tenant = User.query.filter_by(email="admin@example.com").one().tenant_id
+        other_tenant = Tenant(name="Other", slug="other")
+        db.session.add(other_tenant)
+        db.session.flush()
+        for doc_id, tenant_id in ((TENANT_DOC, own_tenant), (OTHER_DOC, other_tenant.id), (OPEN_DOC, None)):
+            db.session.add(Document(
+                id=doc_id, tenant_id=tenant_id, original_name=f"{doc_id}.txt", stored_path=f"/fake/{doc_id}.txt",
+            ))
+        jobs = (
+            (OWN_JOB, TENANT_DOC, own_tenant, DocumentJobStatus.FAILED, None),
+            (OTHER_TENANT_JOB, OTHER_DOC, other_tenant.id, DocumentJobStatus.FAILED, None),
+            (JOB_CLAIMS_OWN_TENANT_ON_OTHER_DOC, OTHER_DOC, own_tenant, DocumentJobStatus.FAILED, None),
+            (NULL_JOB_ON_TENANT_DOC, TENANT_DOC, None, DocumentJobStatus.FAILED, None),
+            (OPEN_JOB, OPEN_DOC, None, DocumentJobStatus.FAILED, None),
+            (TENANT_JOB_ON_OPEN_DOC, OPEN_DOC, own_tenant, DocumentJobStatus.FAILED, None),
+            (PARENT_WITH_FOREIGN_CHILD, TENANT_DOC, own_tenant, DocumentJobStatus.FAILED, None),
+            (FOREIGN_CHILD, OTHER_DOC, other_tenant.id, DocumentJobStatus.PENDING, PARENT_WITH_FOREIGN_CHILD),
+            (PARENT_WITH_OWN_CHILD, TENANT_DOC, own_tenant, DocumentJobStatus.FAILED, None),
+            (OWN_CHILD, TENANT_DOC, own_tenant, DocumentJobStatus.QUEUED, PARENT_WITH_OWN_CHILD),
+        )
+        for job_id, doc_id, tenant_id, status, parent_id in jobs:
+            db.session.add(DocumentJob(
+                id=job_id, document_id=doc_id, tenant_id=tenant_id, status=status, backend="sync",
+                correlation_id=f"fake-{job_id}", parent_job_id=parent_id,
+            ))
+        db.session.commit()
+
+
+def _absent(response):
+    return response.status_code == 404 and response.get_json() == {"error": "Job not found"}
+
+
+def test_tenant_job_status_requires_job_and_document_in_actor_tenant(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    _seed_job_scope(app)
+    client = app.test_client()
+    headers = _headers(_login(client))
+
+    own = client.get(f"/api/v1/jobs/{OWN_JOB}", headers=headers)
+    assert own.status_code == 200
+    assert (own.get_json()["id"], own.get_json()["document_id"]) == (OWN_JOB, TENANT_DOC)
+    for job_id in (OTHER_TENANT_JOB, JOB_CLAIMS_OWN_TENANT_ON_OTHER_DOC, NULL_JOB_ON_TENANT_DOC,
+                   OPEN_JOB, TENANT_JOB_ON_OPEN_DOC, 999999):
+        assert _absent(client.get(f"/api/v1/jobs/{job_id}", headers=headers)), job_id
+
+
+def test_api_key_job_status_sees_only_tenantless_jobs_on_tenantless_documents(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch, API_KEY="secret-token")
+    _seed_job_scope(app)
+    client = app.test_client()
+    headers = {"X-API-Key": "secret-token"}
+
+    open_job = client.get(f"/api/v1/jobs/{OPEN_JOB}", headers=headers)
+    assert open_job.status_code == 200
+    assert (open_job.get_json()["id"], open_job.get_json()["document_id"]) == (OPEN_JOB, OPEN_DOC)
+    for job_id in (OWN_JOB, OTHER_TENANT_JOB, JOB_CLAIMS_OWN_TENANT_ON_OTHER_DOC, NULL_JOB_ON_TENANT_DOC,
+                   TENANT_JOB_ON_OPEN_DOC, 999999):
+        assert _absent(client.get(f"/api/v1/jobs/{job_id}", headers=headers)), job_id
+
+
+def test_admin_retry_is_scoped_to_parent_and_redrive_child(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    _seed_job_scope(app)
+    client = app.test_client()
+    headers = _headers(_login(client))
+
+    for job_id in (OTHER_TENANT_JOB, JOB_CLAIMS_OWN_TENANT_ON_OTHER_DOC, NULL_JOB_ON_TENANT_DOC,
+                   TENANT_JOB_ON_OPEN_DOC, PARENT_WITH_FOREIGN_CHILD):
+        assert _absent(client.post(f"/api/v1/jobs/{job_id}/retry", headers=headers)), job_id
+
+    existing = client.post(f"/api/v1/jobs/{PARENT_WITH_OWN_CHILD}/retry", headers=headers)
+    assert existing.status_code == 200
+    assert existing.get_json()["id"] == OWN_CHILD
+
+    created = client.post(f"/api/v1/jobs/{OWN_JOB}/retry", headers=headers)
+    assert created.status_code == 201
+    body = created.get_json()
+    assert (body["parent_job_id"], body["document_id"]) == (OWN_JOB, TENANT_DOC)
+    with app.app_context():
+        own_tenant = User.query.filter_by(email="admin@example.com").one().tenant_id
+        assert body["tenant_id"] == own_tenant
+        redriven = {job.parent_job_id for job in DocumentJob.query.filter(DocumentJob.parent_job_id.isnot(None))}
+        assert redriven == {PARENT_WITH_FOREIGN_CHILD, PARENT_WITH_OWN_CHILD, OWN_JOB}
