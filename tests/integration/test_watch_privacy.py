@@ -15,8 +15,8 @@ def test_watch_requires_user_and_does_not_share_history_with_same_tenant(tmp_pat
         tenant = Tenant(name="Example legal team", slug="legal-team")
         db.session.add(tenant)
         db.session.flush()
-        for email in ("owner@example.test", "peer@example.test"):
-            user = User(tenant_id=tenant.id, name=email, email=email, role=UserRole.USER)
+        for email, role in (("owner@example.test", UserRole.ADMIN), ("peer@example.test", UserRole.USER)):
+            user = User(tenant_id=tenant.id, name=email, email=email, role=role)
             user.set_password("test-password")
             db.session.add(user)
         doc = Document(tenant_id=tenant.id, original_name="notes.txt", stored_path="notes.txt")
@@ -51,3 +51,7 @@ def test_watch_requires_user_and_does_not_share_history_with_same_tenant(tmp_pat
     assert client.post(f"{route}/{watch_id}/revoke", headers=peer).status_code == 404
     assert client.post(f"{route}/{watch_id}/revoke", headers=owner).status_code == 204
     assert client.get(history, headers=owner).status_code == 404
+
+    with app.app_context():
+        owner_id = User.query.filter_by(email="owner@example.test").with_entities(User.id).scalar()
+    assert client.post(f"/api/v1/users/{owner_id}/deactivate", headers=owner).status_code == 200

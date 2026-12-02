@@ -1,21 +1,23 @@
 const BASE_URL = "/api/v1";
+export const authTokenStorageKey = "orin_token";
 
 export class ApiError extends Error {
   status: number;
+  readonly code: string | undefined;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
 export function getAuthToken(): string {
-  return localStorage.getItem("orin_token") || "";
+  return localStorage.getItem(authTokenStorageKey) || "";
 }
 
-function authHeaders(): HeadersInit {
-  const token = getAuthToken();
+function authHeaders(token = getAuthToken()): HeadersInit {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -177,7 +179,7 @@ export interface UserPayload {
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: response.statusText }));
-    throw new ApiError(error.error || `HTTP ${response.status}`, response.status);
+    throw new ApiError(error.error || `HTTP ${response.status}`, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   return response.json();
 }
@@ -189,16 +191,16 @@ export async function login(email: string, password: string) {
     body: JSON.stringify({ email, password }),
   });
   const data = await handleResponse<{ token: string; user: CurrentUser }>(response);
-  localStorage.setItem("orin_token", data.token);
+  localStorage.setItem(authTokenStorageKey, data.token);
   return data;
 }
 
 export function logout() {
-  localStorage.removeItem("orin_token");
+  localStorage.removeItem(authTokenStorageKey);
 }
 
-export async function getCurrentUser(): Promise<CurrentUserResponse> {
-  const response = await fetch(`${BASE_URL}/auth/me`, { headers: authHeaders() });
+export async function getCurrentUser(token?: string): Promise<CurrentUserResponse> {
+  const response = await fetch(`${BASE_URL}/auth/me`, { headers: authHeaders(token) });
   return handleResponse<CurrentUserResponse>(response);
 }
 
@@ -267,7 +269,7 @@ export async function listDocuments(params?: {
   type?: string;
   vendor?: string;
   search?: string;
-}): Promise<DocumentListResponse> {
+}, token?: string): Promise<DocumentListResponse> {
   const searchParams = new URLSearchParams();
   if (params?.page) searchParams.set("page", String(params.page));
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
@@ -276,7 +278,7 @@ export async function listDocuments(params?: {
   if (params?.vendor) searchParams.set("vendor", params.vendor);
   if (params?.search) searchParams.set("search", params.search);
 
-  const response = await fetch(`${BASE_URL}/documents?${searchParams}`, { headers: authHeaders() });
+  const response = await fetch(`${BASE_URL}/documents?${searchParams}`, { headers: authHeaders(token) });
   return handleResponse<DocumentListResponse>(response);
 }
 
@@ -382,4 +384,305 @@ export async function getReviewQueue(params?: { page?: number; per_page?: number
   if (params?.per_page) searchParams.set("per_page", String(params.per_page));
   const response = await fetch(`${BASE_URL}/documents/review-queue?${searchParams}`, { headers: authHeaders() });
   return handleResponse<DocumentListResponse>(response);
+}
+
+export type WatchScheduleTrigger =
+  | { kind: "on_change" }
+  | { kind: "weekly"; weekday: number; time: string; timezone: string };
+
+type MeetingEvent = { title: string; starts_at: string };
+
+export type WatchTrigger = WatchScheduleTrigger
+  | ({ kind: "meeting"; uid_sha256: string; lead_minutes: number } & MeetingEvent);
+
+export type WatchMeetingDraft = {
+  event: MeetingEvent & { occurrence_starts_at?: string[] };
+  event_token: string;
+  remembered_matter_id?: number | null;
+};
+
+export interface Matter {
+  id: number;
+  name: string;
+  source_document_ids: number[];
+  granted: boolean;
+  grant_id: number | null;
+}
+
+export async function listMatters(token: string, signal: AbortSignal): Promise<{ matters: Matter[] }> {
+  const response = await fetch(`${BASE_URL}/matters`, { headers: authHeaders(token), signal });
+  return handleResponse<{ matters: Matter[] }>(response);
+}
+
+export type MeetingEnrollmentSelection = "series" | { starts_at: string };
+
+interface MeetingEnrollmentDefinition {
+  event_token: string;
+  matter_id: number;
+  grant_id: number;
+  selection: MeetingEnrollmentSelection;
+  instruction: string;
+  lead_minutes: number;
+}
+
+interface MeetingEnrollmentReceipt {
+  id: number;
+  watch_ids: number[];
+}
+
+export type WatchTimingDraft =
+  | { state: "suggested"; trigger: WatchScheduleTrigger }
+  | { state: "needs_clarification"; message: string };
+
+export type BriefMode = "none" | "propose" | "standing";
+export type WatchReportMode = "summary" | "open_items";
+
+type WatchCoverage =
+  | { kind: "complete" | "size_limit" | "access_unavailable" }
+  | { kind: "unreadable"; document_ids: number[] };
+
+interface WatchSources {
+  instruction: string;
+  source_document_ids: number[];
+}
+
+type WatchDefinition = WatchSources & (
+  | { trigger: WatchScheduleTrigger; brief_mode?: BriefMode; report_mode?: WatchReportMode }
+  | {
+    trigger: { kind: "meeting"; event_token: string; lead_minutes: number };
+    brief_mode: "standing";
+    report_mode: "summary";
+  }
+);
+
+export interface Watch extends WatchSources {
+  id: number;
+  trigger: WatchTrigger;
+  brief_mode: BriefMode;
+  report_mode: WatchReportMode;
+  next_due_at: string | null;
+  last_checked_at: string | null;
+  last_full_coverage_at: string | null;
+  coverage: WatchCoverage | null;
+  last_outcome: string | null;
+  revoked_at: string | null;
+  meeting_enrollment_id?: number;
+  matter_id?: number;
+  meeting_enrollment_scope?: "series" | "occurrence";
+  meeting_enrollment_revoked_at?: string | null;
+}
+
+export async function listWatches(token: string): Promise<{ watches: Watch[] }> {
+  const response = await fetch(`${BASE_URL}/watches`, { headers: authHeaders(token) });
+  return handleResponse<{ watches: Watch[] }>(response);
+}
+
+export async function draftWatchTiming(token: string, instruction: string, signal: AbortSignal): Promise<WatchTimingDraft> {
+  const response = await fetch(`${BASE_URL}/watches/timing-draft`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ instruction }),
+    signal,
+  });
+  return handleResponse<WatchTimingDraft>(response);
+}
+
+export async function draftWatchMeeting(token: string, file: File, signal: AbortSignal): Promise<WatchMeetingDraft> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const response = await fetch(`${BASE_URL}/watches/meeting-draft`, {
+    method: "POST",
+    headers: authHeaders(token),
+    body: formData,
+    signal,
+  });
+  return handleResponse<WatchMeetingDraft>(response);
+}
+
+export async function createWatch(token: string, key: string, definition: WatchDefinition): Promise<{ existed: boolean }> {
+  const response = await fetch(`${BASE_URL}/watches`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ ...definition, confirmed: true }),
+  });
+  await handleResponse<{ id: number }>(response);
+  return { existed: response.status === 200 };
+}
+
+export async function revokeWatch(token: string, id: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/watches/${id}/revoke`, { method: "POST", headers: authHeaders(token) });
+  if (!response.ok) await handleResponse(response);
+}
+
+export async function createMeetingEnrollment(token: string, key: string, definition: MeetingEnrollmentDefinition) {
+  const response = await fetch(`${BASE_URL}/watches/meeting-enrollments`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ ...definition, confirmed: true }),
+  });
+  return { receipt: await handleResponse<MeetingEnrollmentReceipt>(response), existed: response.status === 200 };
+}
+
+export async function findMeetingEnrollmentReceipt(token: string, key: string): Promise<MeetingEnrollmentReceipt | null> {
+  const response = await fetch(`${BASE_URL}/watches/meeting-enrollments/${key}`, { headers: authHeaders(token) });
+  return response.status === 404 ? null : handleResponse<MeetingEnrollmentReceipt>(response);
+}
+
+export async function revokeMeetingEnrollment(token: string, id: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/watches/meeting-enrollments/${id}/revoke`, {
+    method: "POST", headers: authHeaders(token),
+  });
+  if (!response.ok) await handleResponse(response);
+}
+
+export interface WatchCitation {
+  ref: string;
+  quote: string;
+  document_id: number;
+  name?: string;
+  version?: "before" | "after";
+}
+
+export interface CitedResult {
+  text: string;
+  citations: Omit<WatchCitation, "ref">[];
+}
+
+export type WatchQuestion = { id: string; text: string } & (
+  | { kind?: undefined }
+  | { kind: "item_status"; citation: WatchCitation }
+);
+
+export interface BriefAction {
+  state: "pending" | "applied" | "stale" | "unavailable";
+  revision: number | null;
+  current: boolean;
+  authority: "one_time" | "standing" | null;
+}
+
+export interface WatchRun {
+  id: number;
+  scheduled_for: string;
+  outcome: string;
+  report: string | null;
+  result: CitedResult | null;
+  citations: WatchCitation[];
+  task_id: string | null;
+  state: "queued" | "running" | "waiting" | "completed" | "blocked" | "failed" | null;
+  task_outcome: string | null;
+  superseded: boolean;
+  question: WatchQuestion | null;
+  brief_action?: BriefAction;
+}
+
+export interface RememberedResolution {
+  id: number;
+  document_id: number;
+  quote: string;
+  resolved_at: string;
+}
+
+interface WatchRunsResponse {
+  runs: WatchRun[];
+  remembered_resolutions?: RememberedResolution[];
+}
+
+export async function listWatchRuns(token: string, watchId: number, signal: AbortSignal): Promise<WatchRunsResponse> {
+  const response = await fetch(`${BASE_URL}/watches/${watchId}/runs`, { headers: authHeaders(token), signal });
+  return handleResponse<WatchRunsResponse>(response);
+}
+
+export async function forgetWatchResolution(token: string, watchId: number, resolutionId: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/watches/${watchId}/resolutions/${resolutionId}/forget`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+  if (!response.ok) await handleResponse(response);
+}
+
+export async function answerWatchQuestion(token: string, taskId: string, questionId: string, answer: string): Promise<void> {
+  const response = await fetch(`${BASE_URL}/agent/tasks/${taskId}/answer`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ question_id: questionId, answer }),
+  });
+  if (!response.ok) await handleResponse(response);
+}
+
+export async function approvePrivateBrief(token: string, taskId: string): Promise<void> {
+  const response = await fetch(`${BASE_URL}/agent/tasks/${taskId}/approve-brief`, {
+    method: "POST",
+    headers: authHeaders(token),
+  });
+  if (!response.ok) await handleResponse(response);
+}
+
+interface HandoffPerson {
+  id: number;
+  name: string;
+  email: string;
+}
+
+export interface HandoffMatter {
+  id: number;
+  name: string;
+  recipients: HandoffPerson[];
+}
+
+export interface HandoffReceipt {
+  id: number;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface HandoffInbox {
+  sent: HandoffReceipt[];
+  received: HandoffReceipt[];
+}
+
+export interface HandoffDetail {
+  id: number;
+  matter_name: string;
+  sender: HandoffPerson;
+  recipient: HandoffPerson;
+  created_at: string;
+  result: CitedResult;
+}
+
+export async function listHandoffOptions(token: string, runId: number, signal: AbortSignal): Promise<{ matters: HandoffMatter[] }> {
+  const response = await fetch(`${BASE_URL}/handoffs/options?run_id=${runId}`, { headers: authHeaders(token), signal });
+  return handleResponse(response);
+}
+
+export async function createHandoff(
+  token: string, runId: number, matterId: number, recipientId: number,
+): Promise<{ id: number; existed: boolean }> {
+  const response = await fetch(`${BASE_URL}/handoffs`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ run_id: runId, matter_id: matterId, recipient_id: recipientId, confirmed: true }),
+  });
+  const { id } = await handleResponse<{ id: number }>(response);
+  return { id, existed: response.status === 200 };
+}
+
+export function handoffError(error: unknown): "sign-in" | "unavailable" | "error" {
+  if (!(error instanceof ApiError)) return "error";
+  if (error.status === 401) return "sign-in";
+  return error.status === 403 || error.status === 404 || error.status === 409 ? "unavailable" : "error";
+}
+
+export async function listHandoffs(token: string, signal: AbortSignal): Promise<HandoffInbox> {
+  const response = await fetch(`${BASE_URL}/handoffs`, { headers: authHeaders(token), signal });
+  return handleResponse(response);
+}
+
+export async function getHandoff(token: string, id: number, signal: AbortSignal): Promise<HandoffDetail> {
+  const response = await fetch(`${BASE_URL}/handoffs/${id}`, { headers: authHeaders(token), signal });
+  return handleResponse(response);
+}
+
+export async function revokeHandoff(token: string, id: number): Promise<void> {
+  const response = await fetch(`${BASE_URL}/handoffs/${id}/revoke`, { method: "POST", headers: authHeaders(token) });
+  if (!response.ok) await handleResponse(response);
 }
