@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import click
 from flask import current_app
 from flask.cli import AppGroup
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from .extensions import db
 from .job_ids import rq_job_id
@@ -52,23 +52,33 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+class RedriveScopeMismatch(ValueError):
+    pass
+
+
 def redrive_job(job):
     if job.status != DocumentJobStatus.FAILED:
         raise ValueError("Only failed jobs can be retried")
     # One active job per document. Redrive takes no job-row lock under this
     # document lock, so it cannot deadlock with a worker that locks its job first.
     document = _lock_document(job.document_id)
+    if document is None or job.tenant_id != document.tenant_id:
+        db.session.rollback()
+        raise RedriveScopeMismatch("Job cannot be retried")
     if _reviewed_result(document):
         db.session.rollback()
         raise ValueError("A completed, reviewed document cannot be retried")
+    inconsistent = or_(
+        DocumentJob.document_id != document.id,
+        DocumentJob.tenant_id.is_distinct_from(document.tenant_id),
+    )
     active = DocumentJob.query.filter(
-        DocumentJob.document_id == job.document_id, DocumentJob.status.in_(ACTIVE_STATUSES)
-    ).populate_existing().order_by(
-        DocumentJob.tenant_id.is_distinct_from(document.tenant_id).desc(), DocumentJob.id.desc()
-    ).first()
-    if job.tenant_id != document.tenant_id or (active and active.tenant_id != document.tenant_id):
+        or_(DocumentJob.document_id == document.id, DocumentJob.parent_job_id == job.id),
+        DocumentJob.status.in_(ACTIVE_STATUSES),
+    ).populate_existing().order_by(inconsistent.desc(), DocumentJob.id.desc()).first()
+    if active and (active.document_id, active.tenant_id) != (document.id, document.tenant_id):
         db.session.rollback()
-        raise ValueError("Job cannot be retried")
+        raise RedriveScopeMismatch("Job cannot be retried")
     if active:
         db.session.rollback()
         return active, False
@@ -145,6 +155,24 @@ def _comparable(moment, stored):
     return moment.replace(tzinfo=None) if stored is not None and stored.tzinfo is None else moment
 
 
+def _document_outcome_after_settlement(job, document, failure: str | None) -> tuple[DocumentStatus, str | None]:
+    if document.status not in (DocumentStatus.PENDING, DocumentStatus.PROCESSING):
+        return document.status, document.error_message
+    # Claims take the same document lock. The sibling states cannot gain an owner before this commit.
+    sibling = db.session.scalar(
+        select(DocumentJob.status).where(
+            DocumentJob.document_id == document.id,
+            DocumentJob.id != job.id,
+            DocumentJob.status.in_(ACTIVE_STATUSES),
+        ).order_by((DocumentJob.status == DocumentJobStatus.PROCESSING).desc()).limit(1)
+    )
+    if sibling == DocumentJobStatus.PROCESSING:
+        return DocumentStatus.PROCESSING, None
+    if sibling is not None or failure is None:
+        return DocumentStatus.PENDING, None
+    return DocumentStatus.FAILED, failure
+
+
 def _recover_stale_lease(job_id, connection, now, lease_cutoff, counts):
     """Revoke an expired lease only when RQ has no record left to deliver or reclaim it."""
     job = _lock_in(job_id, {DocumentJobStatus.PROCESSING})
@@ -186,8 +214,9 @@ def _recover_stale_lease(job_id, connection, now, lease_cutoff, counts):
             else "Worker heartbeat lease expired after delivery ended"
         )
         job.finished_at = now
-        document.status = DocumentStatus.FAILED
-        document.error_message = job.last_error
+    status, error = _document_outcome_after_settlement(job, document, None if retryable else job.last_error)
+    document.status = status
+    document.error_message = error
     db.session.add(AuditEvent(
         tenant_id=job.tenant_id, document_id=job.document_id, action="job.recovered",
         details={"job_id": job_id, "outcome": job.status.value, "reason": "worker_lost"},
@@ -217,9 +246,9 @@ def _fail_undelivered(job_id, connection, now):
     job.last_error = DELIVERY_FAILED_MESSAGE
     job.retry_at = None
     job.finished_at = now
-    if document.status == DocumentStatus.PENDING:
-        document.status = DocumentStatus.FAILED
-        document.error_message = DELIVERY_FAILED_MESSAGE
+    status, error = _document_outcome_after_settlement(job, document, DELIVERY_FAILED_MESSAGE)
+    document.status = status
+    document.error_message = error
     db.session.add(AuditEvent(
         tenant_id=job.tenant_id, document_id=document_id, action="job.recovered",
         details={"job_id": job_id, "outcome": DocumentJobStatus.FAILED.value, "reason": "delivery_failed"},

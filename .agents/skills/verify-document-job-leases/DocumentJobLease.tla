@@ -59,7 +59,7 @@ RecoverCommit(broker) ==
            retry == revoke /\ broker = "absent" /\ generation < MaxAttempts
        IN /\ lease' = IF revoke THEN 0 ELSE lease
           /\ jobStatus' = IF retry THEN "pending" ELSE IF revoke THEN "failed" ELSE jobStatus
-          /\ docStatus' = IF revoke /\ ~retry THEN "failed" ELSE docStatus
+          /\ docStatus' = IF revoke THEN (IF retry THEN "pending" ELSE "failed") ELSE docStatus
           /\ recovery' = IF retry THEN "enqueue" ELSE IF revoke THEN "done" ELSE "idle"
     /\ UNCHANGED <<generation, jobLock, phase, retryScan, expired, staleCommit, uncheckedPublication>>
 

@@ -315,6 +315,40 @@ def test_reconcile_distinguishes_unowned_ended_missing_and_unreadable(recovery):
     assert rows["ended"].status == Status.FAILED and rows["ended"].document.status == DocumentStatus.FAILED
     assert rows["absent"].status == Status.QUEUED and rows["absent"].lease_token is None
     assert queue.job_ids == [rows["absent"].rq_job_id]
+    assert rows["absent"].document.status == DocumentStatus.PENDING
+    queue.fetch_job(rows["absent"].rq_job_id).cancel()
+    reconcile_jobs()
+    assert rows["absent"].status == Status.FAILED
+    assert rows["absent"].failure_kind == "delivery_failed"
+    assert rows["absent"].document.status == DocumentStatus.FAILED
+
+
+@pytest.mark.parametrize(("sibling_status", "document_status"), [
+    (None, DocumentStatus.FAILED),
+    (Status.QUEUED, DocumentStatus.PENDING),
+    (Status.PROCESSING, DocumentStatus.PROCESSING),
+])
+def test_undelivered_job_settles_document_from_its_remaining_work(recovery, sibling_status, document_status):
+    doc = Document(original_name="synthetic.txt", stored_path="synthetic.txt", status=DocumentStatus.PROCESSING)
+    job = new_job(doc)
+    enqueue_rq(job.id).cancel()
+    if sibling_status is not None:
+        sibling = new_job(doc, status=sibling_status)
+        if sibling_status == Status.PROCESSING:
+            sibling.lease_token = "remaining-owner"
+            sibling.heartbeat_at = datetime.now(timezone.utc)
+            db.session.commit()
+        else:
+            enqueue_rq(sibling.id)
+
+    assert reconcile_jobs()["delivery_failed"] == 1
+    db.session.refresh(job)
+    assert (job.status, job.failure_kind) == (Status.FAILED, "delivery_failed")
+    assert job.document.status == document_status
+    if sibling_status is not None:
+        db.session.refresh(sibling)
+        assert sibling.status == sibling_status
+        assert sibling.lease_token == ("remaining-owner" if sibling_status == Status.PROCESSING else None)
 
 
 def test_ended_delivery_is_failed_but_missing_retry_waits_for_its_deadline(recovery):

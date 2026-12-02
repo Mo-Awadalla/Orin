@@ -27,7 +27,7 @@ from ..auth import (
 )
 from ..extensions import db
 from ..job_ids import rq_job_id
-from ..jobs import redrive_job
+from ..jobs import RedriveScopeMismatch, redrive_job
 from ..models import (
     AuditEvent,
     Document,
@@ -503,6 +503,8 @@ def retry_job(job_id):
         return jsonify({"error": "Job not found"}), 404
     try:
         child, created = redrive_job(job)
+    except RedriveScopeMismatch:
+        return jsonify({"error": "Job not found"}), 404
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 409
     if (child.document_id, child.tenant_id) != (job.document_id, job.tenant_id):
