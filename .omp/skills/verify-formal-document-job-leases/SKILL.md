@@ -28,7 +28,7 @@ Read [the source/action map and assumptions](../../../.agents/skills/verify-docu
 
 ## Change the implementation or model
 
-Compare changed behavior in `orin/app/processors/worker.py`, `orin/app/jobs.py`, `orin/app/models.py`, and `orin/storage.py` against the action map. Review configuration and database isolation changes even if fingerprints match. Keep lease refresh, storage publication, and final commit separate unless the implementation makes them atomic. Update `DocumentJobLease.tla` and the map for intended changes, then use the runner's `--print-source-hashes` to update `sources.json` only after verifying correspondence.
+Compare every changed file in [the source manifest](../../../.agents/skills/verify-document-job-leases/sources.json) against the action map, including the supervisor's RQ callbacks. Review configuration and database isolation changes even if fingerprints match. Keep lease refresh, storage publication, and final commit separate unless the implementation makes them atomic. Update `DocumentJobLease.tla` and the map for intended changes, then use the runner's `--print-source-hashes` to update `sources.json` only after verifying correspondence.
 
 Rerun the baseline check and then run:
 

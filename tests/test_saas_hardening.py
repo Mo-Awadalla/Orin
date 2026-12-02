@@ -192,6 +192,7 @@ TENANT_DOC, OTHER_DOC, OPEN_DOC = 9101, 9102, 9103
 OWN_JOB, OTHER_TENANT_JOB, JOB_CLAIMS_OWN_TENANT_ON_OTHER_DOC, NULL_JOB_ON_TENANT_DOC = 9201, 9202, 9203, 9204
 OPEN_JOB, TENANT_JOB_ON_OPEN_DOC = 9205, 9206
 PARENT_WITH_FOREIGN_CHILD, FOREIGN_CHILD, PARENT_WITH_OWN_CHILD, OWN_CHILD = 9207, 9208, 9209, 9210
+FRESH_RETRY_DOC, FRESH_RETRY_JOB = 9104, 9211
 
 
 def _seed_job_scope(app):
@@ -200,7 +201,9 @@ def _seed_job_scope(app):
         other_tenant = Tenant(name="Other", slug="other")
         db.session.add(other_tenant)
         db.session.flush()
-        for doc_id, tenant_id in ((TENANT_DOC, own_tenant), (OTHER_DOC, other_tenant.id), (OPEN_DOC, None)):
+        for doc_id, tenant_id in (
+            (TENANT_DOC, own_tenant), (OTHER_DOC, other_tenant.id), (OPEN_DOC, None), (FRESH_RETRY_DOC, own_tenant),
+        ):
             db.session.add(Document(
                 id=doc_id, tenant_id=tenant_id, original_name=f"{doc_id}.txt", stored_path=f"/fake/{doc_id}.txt",
             ))
@@ -215,6 +218,7 @@ def _seed_job_scope(app):
             (FOREIGN_CHILD, OTHER_DOC, other_tenant.id, DocumentJobStatus.PENDING, PARENT_WITH_FOREIGN_CHILD),
             (PARENT_WITH_OWN_CHILD, TENANT_DOC, own_tenant, DocumentJobStatus.FAILED, None),
             (OWN_CHILD, TENANT_DOC, own_tenant, DocumentJobStatus.QUEUED, PARENT_WITH_OWN_CHILD),
+            (FRESH_RETRY_JOB, FRESH_RETRY_DOC, own_tenant, DocumentJobStatus.FAILED, None),
         )
         for job_id, doc_id, tenant_id, status, parent_id in jobs:
             db.session.add(DocumentJob(
@@ -270,12 +274,16 @@ def test_admin_retry_is_scoped_to_parent_and_redrive_child(tmp_path, monkeypatch
     assert existing.status_code == 200
     assert existing.get_json()["id"] == OWN_CHILD
 
-    created = client.post(f"/api/v1/jobs/{OWN_JOB}/retry", headers=headers)
+    reused = client.post(f"/api/v1/jobs/{OWN_JOB}/retry", headers=headers)
+    assert reused.status_code == 200
+    assert reused.get_json()["id"] == OWN_CHILD
+
+    created = client.post(f"/api/v1/jobs/{FRESH_RETRY_JOB}/retry", headers=headers)
     assert created.status_code == 201
     body = created.get_json()
-    assert (body["parent_job_id"], body["document_id"]) == (OWN_JOB, TENANT_DOC)
+    assert (body["parent_job_id"], body["document_id"]) == (FRESH_RETRY_JOB, FRESH_RETRY_DOC)
     with app.app_context():
         own_tenant = User.query.filter_by(email="admin@example.com").one().tenant_id
         assert body["tenant_id"] == own_tenant
         redriven = {job.parent_job_id for job in DocumentJob.query.filter(DocumentJob.parent_job_id.isnot(None))}
-        assert redriven == {PARENT_WITH_FOREIGN_CHILD, PARENT_WITH_OWN_CHILD, OWN_JOB}
+        assert redriven == {PARENT_WITH_FOREIGN_CHILD, PARENT_WITH_OWN_CHILD, FRESH_RETRY_JOB}
