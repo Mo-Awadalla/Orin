@@ -16,11 +16,7 @@ from redis import Redis
 from rq import Queue, SimpleWorker
 
 from orin.app import create_app
-from orin.app.processors.worker import (
-    preload_pipeline,
-    rq_exception_handler,
-    rq_workhorse_killed_handler,
-)
+from orin.app.processors.worker import preload_pipeline
 
 HEARTBEAT_PREFIX = "orin:worker:"
 
@@ -80,8 +76,6 @@ def _run_worker(slot, shutdown=None):
         worker = CapableWorker(
             [queue], connection=connection, name=name,
             maintenance_interval=int(app.config["JOB_MAINTENANCE_SECONDS"]),
-            exception_handlers=[rq_exception_handler],
-            work_horse_killed_handler=rq_workhorse_killed_handler,
             capability_ttl=int(app.config["WORKER_HEARTBEAT_TTL_SECONDS"]),
             capabilities=capabilities,
             worker_ttl=45,

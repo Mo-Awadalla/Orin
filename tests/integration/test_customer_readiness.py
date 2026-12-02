@@ -6,7 +6,7 @@ import pytest
 
 from orin.app import create_app
 from orin.app.extensions import db
-from orin.app.models import AuditEvent, Document, Tenant, User, UserRole
+from orin.app.models import AuditEvent, Document, DocumentStatus, Tenant, User, UserRole
 from orin.config import Config
 
 
@@ -103,6 +103,76 @@ def test_user_login_rbac_review_and_audit_flow(tmp_path, monkeypatch):
 
     with app.app_context():
         assert AuditEvent.query.filter_by(document_id=doc_id).count() >= 2
+
+
+def test_supporting_review_updates_logical_filing_without_replacing_bytes(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    headers = {"Authorization": f"Bearer {_login(client)}"}
+    source = b"Non-Disclosure Agreement\nThe parties agree to protect the disclosed information."
+    uploaded = client.post(
+        "/api/v1/upload", headers=headers,
+        data={"file": (io.BytesIO(source), "Unsigned_NDA.txt")}, content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 201
+    doc_id = uploaded.get_json()["id"]
+    url = f"/api/v1/documents/{doc_id}"
+    before = client.get(url, headers=headers).get_json()
+    assert before["execution_status"] == "supporting"
+    assert before["review_status"] == "needs_review"
+    fields = (
+        "document_type", "vendor", "execution_status", "retention_category", "effective_date",
+        "expiration_date", "renewal_date", "review_date", "termination_date", "review_notes",
+    )
+    form = {name: before[name] or "" for name in fields}
+    form.update(vendor="Acme Legal", review_notes="Fictional reviewer note")
+    corrected = client.patch(url, headers=headers, json=form)
+    assert corrected.status_code == 200
+    result = corrected.get_json()
+    expected = f"AGMT_AcmeLegal_nonDisclosureAgreement_{doc_id:03d}.txt"
+    assert result["generated_filename"] == expected
+    assert (result["processed_folder"], result["review_status"]) == ("supporting", "needs_review")
+    persisted = client.get(url, headers=headers).get_json()
+    for name in ("source_storage_key", "result_storage_key", "checksum", "metadata_json"):
+        assert persisted[name] == before[name]
+    download = client.get(f"{url}/download", headers=headers)
+    assert download.data == source
+    assert expected in download.headers["Content-Disposition"]
+    queued = client.get("/api/v1/documents/review-queue", headers=headers).get_json()["documents"]
+    assert doc_id in {doc["id"] for doc in queued}
+
+    reviewed = client.patch(url, headers=headers, json={**form, "execution_status": "final", "mark_reviewed": True})
+    assert reviewed.status_code == 200
+    assert (reviewed.json["processed_folder"], reviewed.json["review_status"]) == ("final", "reviewed")
+    queued = client.get("/api/v1/documents/review-queue", headers=headers).json["documents"]
+    assert doc_id not in {doc["id"] for doc in queued}
+    events = client.get(f"{url}/audit", headers=headers).json["events"]
+    changes = [event["details"]["changes"] for event in events if event["action"] == "document.update"]
+    assert {"old": before["vendor"], "new": "Acme Legal"} in [change.get("vendor") for change in changes]
+    assert {"old": "supporting", "new": "final"} in [change.get("processed_folder") for change in changes]
+    assert [change["review_notes"] for change in changes if "review_notes" in change] == [True]
+
+
+@pytest.mark.parametrize("status", [DocumentStatus.PENDING, DocumentStatus.PROCESSING, DocumentStatus.FAILED])
+def test_unfinished_document_does_not_accept_review_changes(tmp_path, monkeypatch, status):
+    app = _app(tmp_path, monkeypatch)
+    client = app.test_client()
+    headers = {"Authorization": f"Bearer {_login(client)}"}
+    with app.app_context():
+        fixture = Document(
+            tenant_id=Tenant.query.one().id, original_name="Unfinished.txt",
+            stored_path=str(tmp_path / "fixture.txt"), status=status,
+        )
+        db.session.add(fixture)
+        db.session.commit()
+        doc_id = fixture.id
+    url = f"/api/v1/documents/{doc_id}"
+    before = client.get(url, headers=headers).get_json()
+    denied = client.patch(url, headers=headers, json={"vendor": "Acme Legal", "mark_reviewed": True})
+    assert denied.status_code == 409
+    after = client.get(url, headers=headers).get_json()
+    assert (after["vendor"], after["review_status"]) == (before["vendor"], before["review_status"])
+    assert not client.get(f"{url}/audit", headers=headers).json["events"]
 
 
 def test_tenant_isolation_between_users(tmp_path, monkeypatch):

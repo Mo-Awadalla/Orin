@@ -1,9 +1,11 @@
 """Tesseract + pdf2image OCR backend."""
+import csv
 import logging
 import os
 from typing import Optional
 
 from ..config import Config
+from ..page_layout import OCRPage, PageWord
 from .base import OCRBackend
 
 
@@ -62,6 +64,22 @@ class TesseractOCRBackend(OCRBackend):
         except Exception as e:
             logging.debug(f"Tesseract OCR error on image: {e}")
             return ""
+
+    def read_page(self, image) -> OCRPage:
+        if not self._available:
+            return OCRPage("")
+        plain, tsv = self._tesseract.run_and_get_multiple_output(image, extensions=["txt", "tsv"])
+        frame = (0, 0, *image.size)
+        words = []
+        for row in csv.DictReader(tsv.splitlines(), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if not row["text"].strip():
+                continue
+            x, y = int(row["left"]), int(row["top"])
+            box = (x, y, x + int(row["width"]), y + int(row["height"]))
+            word = PageWord.in_frame(row["text"], box, frame, float(row["conf"]) / 100)
+            if word is not None:
+                words.append(word)
+        return OCRPage(plain, tuple(words))
 
     def ocr_page(self, image) -> str:
         """Alias for image_to_text — used by the SmartReader's per-page loop."""

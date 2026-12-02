@@ -119,7 +119,7 @@ class S3StorageBackend(StorageBackend):
 
     def read(self, filepath):
         bucket, key = parse_s3_uri(filepath)
-        tmp = tempfile.NamedTemporaryFile(delete=False)
+        tmp = tempfile.NamedTemporaryFile(suffix=os.path.splitext(key)[1], delete=False)
         tmp.close()
         self.client.download_file(bucket, key, tmp.name)
         return open(tmp.name, "rb")

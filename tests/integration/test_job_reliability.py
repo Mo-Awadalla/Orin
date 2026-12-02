@@ -1,12 +1,15 @@
 import io
 import os
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+
+import pytest
 
 from orin.app import create_app
 from orin.app.extensions import db
 from orin.app.models import Document, DocumentJob, DocumentJobStatus
 from orin.config import Config
+from orin.identity import TypeEvidence
+from orin.intake import DocumentRecord
 
 
 class FakeIntake:
@@ -14,19 +17,21 @@ class FakeIntake:
         self.error = error
         self.exception = exception
 
-    def analyze(self, path, vendor_folder):
+    def analyze(self, path, *, original_name=None):
         if self.exception:
             raise self.exception
-        return SimpleNamespace(
+        return DocumentRecord(
             error=self.error,
             doc_type="MSA",
             status="final",
             vendor="Synthetic Acme LLC",
+            vendor_evidence={"state": "grounded"},
             clean_vendor="SyntheticAcmeLLC",
             date_str="2025-01-15",
             date_metadata={"effective_date": "2025-01-15", "expiration_date": "2027-01-15"},
             signature_analysis={"visual_signatures": 2, "review_required": False},
-            text_content="Synthetic master services agreement",
+            text_content="Master Services Agreement",
+            type_evidence=TypeEvidence("supported", "MSA", "Master Services Agreement", "Master Services Agreement"),
         )
 
     def generate_filename_from_original(self, record, original_name, unique_id=None):
@@ -91,6 +96,60 @@ def test_source_is_immutable_result_is_deterministic_and_duplicate_delivery_is_s
         assert document.result_storage_key == result
 
 
+def test_upload_names_never_assert_a_vendor(tmp_path, monkeypatch):
+    from orin.app.processors import worker
+
+    monkeypatch.setenv("RFDETR_MODEL_PATH", "")
+    monkeypatch.setattr(worker, "_PRELOADED_INTAKE", None)
+    client = make_app(tmp_path, monkeypatch).test_client()
+    headers = {"Authorization": f"Bearer {login(client)}"}
+    for name in ("dc9f34c2.txt", "2dbabeef-ff42-4fce-bc23-18bc7b40b50c.txt", "Clearshore_MSA_2025.txt"):
+        reply = client.post("/api/v1/upload", headers=headers, content_type="multipart/form-data",
+                            data={"file": (io.BytesIO(b"Regional delivery records are attached."), name)})
+        assert reply.status_code == 201
+        doc = client.get(f"/api/v1/documents/{reply.get_json()['id']}", headers=headers).get_json()
+        assert (doc["status"], doc["vendor"], doc["review_status"]) == ("completed", "Unknown", "needs_review")
+        assert doc["metadata_json"]["vendor_evidence"]["state"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("opening", "doc_type", "state", "review", "retention", "heading"),
+    [
+        ("Regional delivery records", "MSA", "insufficient", "needs_review", "review_required", None),
+        ("Tax Invoice\nInvoice number: TK-204\nAmount due: $120.00",
+         "CONTRACT", "unsupported", "needs_review", "review_required", "Tax Invoice"),
+        ("Statement of Work", "SOW", "supported", "not_required", "contracts", "Statement of Work"),
+    ],
+)
+def test_the_opening_source_decides_type_review_and_retention(
+    tmp_path, monkeypatch, opening, doc_type, state, review, retention, heading,
+):
+    from orin.app.processors import worker
+
+    monkeypatch.setenv("RFDETR_MODEL_PATH", "")
+    monkeypatch.setenv("SMALL_LM_ENABLED", "0")
+    monkeypatch.setattr(worker, "_PRELOADED_INTAKE", None)
+    client = make_app(tmp_path, monkeypatch).test_client()
+    headers = {"Authorization": f"Bearer {login(client)}"}
+    text = f"{opening}\nSupplier: Juniper Reach LLC\nCustomer: Mallow Bay Inc.\nDelivery is due Friday."
+    reply = client.post("/api/v1/upload", headers=headers, content_type="multipart/form-data",
+                        data={"file": (io.BytesIO(text.encode()), "Juniper_Reach_MSA.txt")})
+
+    assert reply.status_code == 201
+    doc = client.get(f"/api/v1/documents/{reply.get_json()['id']}", headers=headers).get_json()
+    assert doc["status"] == "completed"
+    assert doc["vendor"] == "Juniper Reach LLC"
+    meta = doc["metadata_json"]
+    assert meta["vendor_evidence"]["state"] == "grounded"
+    assert meta["signature_analysis"]["review_required"] is False
+    assert (doc["document_type"], doc["review_status"], doc["retention_category"]) == (doc_type, review, retention)
+    assert meta["type_evidence"] == {
+        "state": state,
+        "source_heading": heading,
+        "source_span": opening if heading else None,
+    }
+
+
 def test_transient_failure_schedules_retry_and_terminal_failure_does_not(tmp_path, monkeypatch):
     app = make_app(tmp_path, monkeypatch)
     import orin.app.processors.worker as worker
@@ -121,11 +180,11 @@ def test_superseded_attempt_cannot_reset_replacement(tmp_path, monkeypatch):
     import orin.app.processors.worker as worker
 
     class SupersededIntake(FakeIntake):
-        def analyze(self, path, vendor_folder):
+        def analyze(self, path, *, original_name=None):
             with app.app_context():
                 job = DocumentJob.query.one()
                 _, self.replacement_token = worker._start_attempt(job, job.document)
-            return super().analyze(path, vendor_folder)
+            return super().analyze(path, original_name=original_name)
 
     intake = SupersededIntake()
     monkeypatch.setattr(worker, "preload_pipeline", lambda: intake)

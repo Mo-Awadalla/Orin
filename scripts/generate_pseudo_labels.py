@@ -13,10 +13,9 @@ Filtering rules (configurable via flags):
                           those rows are kept but flagged in a
                           `is_default` field so the fine-tuner can
                           downweight them.
-  * --vendor-source       Only keep rows where the vendor came from one
-                          of: text (LM), folder, filename.  Useful for
-                          starting the model on text-only signal before
-                          adding folder/filename-based noise.
+  * --vendor-source text  Only keep rows with a vendor read from the
+                          document text. A folder or filename never
+                          supplies a vendor.
   * --exclude-defaults    Drop the regex-CONTRACT default entirely.
 
 Run:
@@ -47,6 +46,7 @@ from typing import Iterable, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from orin.intake import DocumentIntake
+from orin.vendors import attribute_vendor
 
 SUPPORTED_EXTS = {".pdf", ".docx", ".doc", ".txt"}
 
@@ -72,36 +72,26 @@ def generate(
     with open(output_path, "w", encoding="utf-8") as out:
         for path in iter_documents(input_dir):
             filename = os.path.basename(path)
-            folder = os.path.basename(os.path.dirname(path)) or ""
 
             try:
+                text = intake.smart_reader.read(path).text
+                if not text:
+                    skipped += 1
+                    continue
                 if use_lm:
-                    text, _region, _pages = intake.smart_reader.read(path)
-                    if not text:
-                        skipped += 1
-                        continue
                     if intake.small_lm.is_available():
                         lm_result = intake.small_lm.analyze(text)
                         doc_type = (lm_result.get("doc_type") or "").upper().strip()
-                        vendor = (lm_result.get("vendor") or "").strip()
                         is_default = not doc_type
                         source = "lm"
                     else:
                         skipped += 1
                         continue
                 else:
-                    text, _region, _pages = intake.smart_reader.read(path)
-                    if not text:
-                        skipped += 1
-                        continue
                     doc_type = intake.doc_type_classifier.identify_type(text, filename)
                     is_default = doc_type == "CONTRACT"
-                    vendor = (
-                        intake.vendor_extractor.extract_vendor_from_folder(folder)
-                        or intake.vendor_extractor.extract_vendor_from_filename(filename)
-                        or ""
-                    )
                     source = "regex"
+                vendor = attribute_vendor(text).vendor or ""
 
                 if not doc_type:
                     skipped += 1
@@ -147,8 +137,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--vendor-source",
         default="any",
-        choices=["any", "text", "folder", "filename"],
-        help="Filter rows by where the vendor signal came from",
+        choices=["any", "text"],
+        help="Use 'text' to require a vendor grounded in source text",
     )
     args = parser.parse_args(argv)
     return generate(

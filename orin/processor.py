@@ -1,17 +1,21 @@
 """Main document processor orchestrating extraction, classification, and organization."""
+import hashlib
 import json
 import logging
 import os
 import shutil
 from collections import defaultdict
 from datetime import datetime
-from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, List, Optional
 
 from .config import Config
-from .intake import DocumentIntake, DocumentRecord
-from .utils import clean_vendor_for_filename, get_unique_filename, resolve_filename_conflict, setup_directories
+from .intake import DocumentIntake
+from .utils import metadata_path, resolve_filename_conflict, setup_directories
+
+
+def _sha256(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class DocumentProcessor:
@@ -54,15 +58,22 @@ class DocumentProcessor:
                 continue
 
             logging.info(f"Processing vendor folder: {vendor_folder}")
+            output_dirs = (f"{vendor_folder}_final", f"{vendor_folder}_supporting")
             if create_subfolders:
-                self._create_vendor_subfolders(vendor_path, vendor_folder)
+                for name in output_dirs:
+                    os.makedirs(os.path.join(vendor_path, name), exist_ok=True)
 
             for root, dirs, files in os.walk(vendor_path):
+                at_vendor_root = root == vendor_path
+                if at_vendor_root:
+                    dirs[:] = [name for name in dirs if name not in output_dirs]
                 for file in files:
                     file_path = os.path.join(root, file)
                     file_ext = os.path.splitext(file)[1].lower()
                     if file_ext in self.cfg.SUPPORTED_EXTENSIONS:
                         try:
+                            if at_vendor_root and self._is_filed_output(file_path):
+                                continue
                             self._process_single_file(
                                 file_path, vendor_folder, vendor_path,
                                 create_subfolders, naming_format
@@ -71,11 +82,25 @@ class DocumentProcessor:
                             logging.error(f"Error processing {file_path}: {e}")
                             self._move_to_error_folder(file_path, str(e))
 
-    def _create_vendor_subfolders(self, vendor_path, vendor_name):
-        """Create organized subfolders for vendor."""
-        for subfolder in ('_final', '_supporting'):
-            subfolder_path = os.path.join(vendor_path, f"{vendor_name}{subfolder}")
-            os.makedirs(subfolder_path, exist_ok=True)
+    @staticmethod
+    def _is_filed_output(path):
+        """A sidecar recording this name and content marks the file as already filed."""
+        try:
+            with open(metadata_path(path), encoding="utf-8") as stream:
+                metadata = json.load(stream)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(metadata, dict) or metadata.get("original_filename") != os.path.basename(path):
+            return False
+        if "content_sha256" in metadata:
+            return metadata["content_sha256"] == _sha256(path)
+
+        # Legacy sidecars predate hashes. Use both timestamps, not the old absolute folder path.
+        file_stat = os.stat(path)
+        return (
+            metadata.get("file_modified_timestamp") == datetime.fromtimestamp(file_stat.st_mtime).isoformat()
+            and metadata.get("file_created_timestamp") == datetime.fromtimestamp(file_stat.st_ctime).isoformat()
+        )
 
     def _get_unique_id(self, vendor_name, doc_type):
         """Get unique sequential ID for a (vendor, doc_type) pair."""
@@ -90,7 +115,7 @@ class DocumentProcessor:
         logging.info(f"Processing: {filename}")
 
         # 1. Run the intake analysis pipeline
-        record = self.intake.analyze(file_path=file_path, vendor_folder=folder_name)
+        record = self.intake.analyze(file_path)
 
         if record.error:
             self._move_to_error_folder(file_path, record.error)
@@ -113,7 +138,8 @@ class DocumentProcessor:
 
         # 5. Move file
         target_path = os.path.join(target_folder, new_filename)
-        target_path = resolve_filename_conflict(target_path)
+        target_path = resolve_filename_conflict(target_path, with_metadata=True)
+        new_filename = os.path.basename(target_path)
         shutil.move(file_path, target_path)
 
         # 6. Create metadata
@@ -137,7 +163,7 @@ class DocumentProcessor:
     def _create_metadata(self, file_path, record, new_filename):
         """Create comprehensive metadata JSON file for backend tracking."""
         try:
-            metadata_file = f"{os.path.splitext(file_path)[0]}.metadata.json"
+            metadata_file = metadata_path(file_path)
             metadata_dir = os.path.dirname(metadata_file)
             if not os.path.exists(metadata_dir):
                 os.makedirs(metadata_dir, exist_ok=True)
@@ -146,6 +172,10 @@ class DocumentProcessor:
             metadata = {
                 'original_filename': os.path.basename(file_path),
                 'vendor': record.vendor,
+                'vendor_evidence': record.vendor_evidence,
+                'type_evidence': record.type_evidence.trace(),
+                'review_required': record.requires_review,
+                'retention_category': record.retention_category(self.cfg),
                 'clean_vendor': record.clean_vendor,
                 'document_type': record.doc_type,
                 'status': record.status,
@@ -155,17 +185,12 @@ class DocumentProcessor:
                 'new_filename': new_filename,
                 'file_created_timestamp': datetime.fromtimestamp(file_stat.st_ctime).isoformat(),
                 'file_modified_timestamp': datetime.fromtimestamp(file_stat.st_mtime).isoformat(),
+                'content_sha256': _sha256(file_path),
                 'metadata_created_timestamp': datetime.now().isoformat(),
                 'metadata_location': metadata_file,
                 'tracking_id': f"{record.vendor}_{record.doc_type}_{hash(file_path) % 10000:04d}",
                 'processing_date': datetime.now().isoformat(),
             }
-
-            retention = self.cfg.get_retention_category(
-                record.doc_type,
-                record.date_metadata.get('expiration_date') is not None
-            )
-            metadata['retention_category'] = retention
 
             with open(metadata_file, 'w', encoding='utf-8') as f:
                 json.dump(metadata, f, indent=2, ensure_ascii=False, default=str)

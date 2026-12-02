@@ -25,7 +25,7 @@ python3 .agents/skills/verify-document-job-leases/verify.py
 
 ## Before making a verification claim
 
-Read [MODEL.md](MODEL.md), then compare its source/action mapping with the actual changed code. The runner checks semantic fingerprints of `orin/app/processors/worker.py`, `orin/app/jobs.py`, `orin/app/models.py`, and `orin/storage.py`; it refuses unreviewed changes. Comments and formatting alone do not invalidate fingerprints.
+Read [MODEL.md](MODEL.md), then compare its action map with the implementation. The runner checks the semantic fingerprints in [sources.json](sources.json), including the RQ supervisor that installs the worker's callbacks. It refuses unreviewed changes. Comments and formatting alone do not invalidate fingerprints.
 
 This is a hand-maintained model, not an automatic proof of Python or SQLAlchemy. Fingerprints detect drift; they do not establish model correctness. Also review untracked changes to SQLAlchemy/database isolation, configuration, dependencies, or storage guarantees before trusting the abstraction.
 

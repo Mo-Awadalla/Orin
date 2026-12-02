@@ -6,11 +6,12 @@ from unittest.mock import MagicMock, patch, mock_open
 import pytest
 
 import orin as ld
+from orin.backends.rfdetr_signature import Detection
 from orin.config import Config
 from orin.extractors import TextExtractor
 from orin.classifiers import DocumentTypeClassifier, DocumentStatusClassifier
 from orin.dates import DateExtractor
-from orin.vendors import VendorExtractor
+from orin.naming import enhanced_filename
 from orin.processor import DocumentProcessor
 from orin.utils import normalize_vendor_name, clean_vendor_for_filename
 
@@ -81,12 +82,11 @@ class TestTextExtractor:
         open(p, 'w').close()
         assert te.extract_text(p) == ""
 
-    def test_extract_from_pdf_with_mocked_pdfplumber(self, temp_dir):
-        te = TextExtractor()
-        p = str(temp_dir / "test.pdf")
-        open(p, 'w').close()
-        result = te.extract_from_pdf(p)
-        assert isinstance(result, str)
+    def test_extract_from_pdf_returns_empty_for_unreadable_pdf(self, temp_dir, monkeypatch):
+        import pdfplumber
+
+        monkeypatch.setattr(pdfplumber, "open", MagicMock(side_effect=ValueError("Bad PDF")), raising=False)
+        assert TextExtractor().extract_from_pdf(str(temp_dir / "corrupt.pdf")) == ""
 
     def test_extract_from_docx_with_mocked_docx(self, temp_dir):
         te = TextExtractor()
@@ -154,32 +154,44 @@ class TestDocumentTypeClassifier:
 # =====================================================================
 
 class TestDocumentStatusClassifier:
-    def test_one_high_confidence_visual_signature_is_final(self, monkeypatch):
-        dsc = DocumentStatusClassifier()
-        dsc.signature_detector = object()
-        monkeypatch.setattr(dsc, "_detect_signatures_visual", lambda _path: [{"confidence": 0.85}])
+    def test_confident_proposal_without_word_layout_needs_review_not_final(self):
+        from PIL import Image
 
-        assert dsc.classify_status("signed_msa.pdf", "", file_path="signed_msa.pdf") == "final"
+        pages = MagicMock(page_count=1)
+        pages.render.return_value = Image.new("L", (100, 100), "white")
+        pages.layout_words.return_value = ()
+        pages.text.return_value = ""
+        dsc = DocumentStatusClassifier()
+        dsc.signature_detector = MagicMock()
+        dsc.signature_detector.detect.return_value = {1: (Detection(0.97, (10, 10, 60, 25)),)}
+
+        status, evidence = dsc.analyze_signatures("", page_session=pages)
+        assert status == "supporting"
+        assert evidence["detections"] == []
+        assert evidence["unresolved_count"] == 1
+        assert evidence["review_required"]
 
     def test_final_with_digital_signature(self):
         dsc = DocumentStatusClassifier()
         text = "This agreement was digitally signed by John Smith on 12/15/2023."
         assert dsc.classify_status("contract.pdf", text) == "final"
 
-    def test_final_with_execution_language(self):
-        dsc = DocumentStatusClassifier()
-        text = "IN WITNESS WHEREOF, the parties have executed this Agreement."
-        assert dsc.classify_status("contract.pdf", text) == "final"
-
-    def test_final_with_docusign(self):
-        dsc = DocumentStatusClassifier()
-        text = "DocuSign Envelope ID: 12345-ABCD-6789"
-        assert dsc.classify_status("contract.pdf", text) == "final"
-
-    def test_final_with_witness(self):
-        dsc = DocumentStatusClassifier()
-        text = "Witnessed by: Jane Doe, Notary Public"
-        assert dsc.classify_status("contract.pdf", text) == "final"
+    @pytest.mark.parametrize("text", [
+        "IN WITNESS WHEREOF, the parties have executed this Agreement.",
+        "DocuSign Envelope ID: 12345-ABCD-6789",
+        "Witnessed by: Jane Doe, Notary Public",
+        "Signatory: Finance Director\nExecution signature: __________",
+        "Signature: Dana Wells\nTitle: Finance Director\nDate: 12/15/2023",
+        "The agreement must be electronically signed by Dana Wells.",
+        "Enter /s/ First Last to sign this agreement.",
+        "Signature format example:\n/s/ Dana Wells",
+        "Digitally signed by either of the service providers",
+        "/s/ Signer Name",
+    ])
+    def test_printed_fields_and_instructions_are_not_execution(self, text):
+        status, evidence = DocumentStatusClassifier().analyze_signatures(text)
+        assert status == "supporting"
+        assert not evidence["has_signatures"]
 
     def test_blank_signature_block_is_supporting(self):
         dsc = DocumentStatusClassifier()
@@ -221,27 +233,32 @@ class TestDocumentStatusClassifier:
         assert analysis["signature_count"] == 0
         assert analysis["confidence"] == "none"
 
-    def test_get_signature_analysis_high_confidence_patterns(self):
-        dsc = DocumentStatusClassifier()
-        text = "IN WITNESS WHEREOF the parties have executed this in duplicate."
-        analysis = dsc.get_signature_analysis(text)
-        assert analysis["confidence"] == "high"
+    @pytest.mark.parametrize("text", ["/s/ Léa O’Neil", "By: /s/ René Duval",
+                                      "Electronically signed by: Pat Kim on 2025-02-01"])
+    def test_explicit_electronic_signature_needs_no_visual_detection(self, text):
+        status, evidence = DocumentStatusClassifier().analyze_signatures(text)
+        assert status == "final"
+        assert not evidence["review_required"]
+        assert evidence["detections"] == []
+        assert evidence["signatures_found"]
 
     def test_get_signature_analysis_empty_string(self):
         dsc = DocumentStatusClassifier()
         analysis = dsc.get_signature_analysis("")
         assert analysis["has_signatures"] is False
 
-    def test_detect_signatures_finds_multiple(self):
-        dsc = DocumentStatusClassifier()
-        text = (
-            "Signed by: John Smith\n"
-            "Date: 2024-01-15\n"
-            "Authorized signature: Jane Doe\n"
-            "DocuSign Envelope ID: ABC123"
-        )
-        sigs = dsc._detect_signatures(text.lower())
-        assert len(sigs) >= 1
+    def test_two_electronic_signers_are_reported_individually(self):
+        text = "By: /s/ Dana Wells\nDate: 2024-01-15\nBy: /s/ Aviv Chen"
+        evidence = DocumentStatusClassifier().get_signature_analysis(text)
+        assert evidence["signature_count"] == 2
+        assert evidence["signatures_found"] == ["By: /s/ Dana Wells", "By: /s/ Aviv Chen"]
+
+    def test_completion_certificate_requires_a_completed_named_signature_event(self):
+        text = "Certificate of Completion\nStatus: Completed\nSigner: Mara Ríos\nSigned at: 2025-04-17T10:00:00"
+        check = DocumentStatusClassifier().analyze_signatures
+        assert check(text)[0] == "final"
+        assert check(text.replace("Signed at:", "Sent at:"))[0] == "supporting"
+        assert check(text.replace("Completed", "Pending"))[0] == "supporting"
 
 
 # =====================================================================
@@ -310,59 +327,6 @@ class TestDateExtractor:
 
 
 # =====================================================================
-# VENDOR EXTRACTOR
-# =====================================================================
-
-class TestVendorExtractor:
-    def test_extract_vendor_from_folder_simple(self):
-        ve = VendorExtractor()
-        assert ve.extract_vendor_from_folder("Acme Corp") == "acme corp"
-
-    def test_extract_vendor_from_folder_removes_suffixes(self):
-        ve = VendorExtractor()
-        assert ve.extract_vendor_from_folder("Acme Corp Contracts") == "acme corp"
-
-    def test_extract_vendor_from_folder_generic_returns_none(self):
-        ve = VendorExtractor()
-        assert ve.extract_vendor_from_folder("contracts") is None
-        assert ve.extract_vendor_from_folder("documents") is None
-        assert ve.extract_vendor_from_folder("temp") is None
-
-    def test_extract_vendor_from_folder_empty(self):
-        ve = VendorExtractor()
-        assert ve.extract_vendor_from_folder("") is None
-
-    def test_match_vendor_exact_match(self):
-        ve = VendorExtractor(["Acme Corporation", "Beta LLC"])
-        match, score = ve.match_vendor_against_master_list("Acme Corporation")
-        assert match == "Acme Corporation"
-        assert score == 100
-
-    def test_match_vendor_fuzzy_match(self):
-        ve = VendorExtractor(["Acme Corporation Inc", "Beta LLC"])
-        match, score = ve.match_vendor_against_master_list("Acme Corp")
-        assert match == "Acme Corporation Inc"
-        assert score > 50
-
-    def test_match_vendor_no_match_below_threshold(self):
-        ve = VendorExtractor(["XYZ Enterprises"])
-        match, score = ve.match_vendor_against_master_list("Completely Different")
-        assert score < 80
-
-    def test_match_vendor_empty_list(self):
-        ve = VendorExtractor()
-        match, score = ve.match_vendor_against_master_list("Acme")
-        assert match == "Acme"
-        assert score == 0
-
-    def test_match_vendor_none_name(self):
-        ve = VendorExtractor(["Acme"])
-        match, score = ve.match_vendor_against_master_list(None)
-        assert match is None
-        assert score == 0
-
-
-# =====================================================================
 # DOCUMENT PROCESSOR
 # =====================================================================
 
@@ -385,22 +349,14 @@ class TestDocumentProcessor:
         assert processor.intake.date_extractor is not None
         assert processor.intake.doc_type_classifier is not None
         assert processor.intake.status_classifier is not None
-        assert processor.intake.vendor_extractor is not None
 
     def test_init_with_vendor_list(self, temp_dir):
         input_path = str(temp_dir / "input")
         processor = DocumentProcessor(input_path, vendor_master_list=["Acme", "Beta"])
-        assert processor.intake.vendor_extractor.vendor_master_list == ["Acme", "Beta"]
+        assert processor.intake.vendor_master_list == ["Acme", "Beta"]
 
-    def test_generate_enhanced_filename(self, temp_dir):
-        input_path = str(temp_dir / "input")
-        processor = DocumentProcessor(input_path)
-        fn = processor.intake._enhanced_filename("AcmeCorp", "MSA", "old.pdf", 1)
-        assert "AcmeCorp" in fn
-        assert "AGMT" in fn
-        assert "masterServiceAgreement" in fn
-        assert "001" in fn
-        assert ".pdf" in fn
+    def test_generate_enhanced_filename(self):
+        assert enhanced_filename("AcmeCorp", "MSA", "old.pdf", 1) == "AGMT_AcmeCorp_masterServiceAgreement_001.pdf"
 
     def test_generate_simple_filename(self, temp_dir):
         input_path = str(temp_dir / "input")
@@ -429,6 +385,7 @@ class TestDocumentProcessor:
         processor = DocumentProcessor(input_path)
         file_path = str(temp_dir / "file.pdf")
         open(file_path, 'w').close()
+        from orin.identity import TypeEvidence
         from orin.intake import DocumentRecord
         record = DocumentRecord(
             vendor="Acme",
@@ -439,6 +396,7 @@ class TestDocumentProcessor:
             date_metadata={},
             signature_analysis={},
             text_content="test content",
+            type_evidence=TypeEvidence("insufficient"),
         )
         processor._create_metadata(file_path, record, "AGMT_Acme_masterServiceAgreement_001.pdf")
         meta_file = str(temp_dir / "file.metadata.json")

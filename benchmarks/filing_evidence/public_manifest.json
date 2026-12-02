@@ -1,0 +1,1864 @@
+[
+  {
+    "file": "public_01.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Supply/AgapeAtpCorp_20191202_10-KA_EX-10.1_11911128_EX-10.1_Supply Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Supply/AgapeAtpCorp_20191202_10-KA_EX-10.1_11911128_EX-10.1_Supply%20Agreement.pdf",
+    "sha256": "623d1896671b5e948c55988edc44cdd74d0a3e0056e54aa3a266ff4b1480bfb0",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "supply",
+    "vendor": "ORGANIC PREPARATIONS INC.",
+    "vendor_evidence": "p. 1 identifies ORGANIC PREPARATIONS INC. as ‘the Manufacturer’; p. 9 says ‘New Products Designed, Formulated and Supplied by the Manufacturer’.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 11 has empty signature and witness lines. The printed seal and date recitals do not show a seal or signature in this copy.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 13,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_02.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Supply/LohaCompanyltd_20191209_F-1_EX-10.16_11917878_EX-10.16_Supply Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Supply/LohaCompanyltd_20191209_F-1_EX-10.16_11917878_EX-10.16_Supply%20Agreement.pdf",
+    "sha256": "4540f4a8bb7090552517312efef883eddc3e5ba87efcbff65f93b9287ec2032e",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "supply",
+    "vendor": null,
+    "vendor_evidence": "p. 1 says ‘The seller:’ with no name; the two named entrusted parties purchase from that seller.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 6 has empty buyer and seller signature fields. The seller, contract number and date are blank on p. 1.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 6,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_03.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Supply/ReynoldsConsumerProductsInc_20191115_S-1_EX-10.18_11896469_EX-10.18_Supply Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Supply/ReynoldsConsumerProductsInc_20191115_S-1_EX-10.18_11896469_EX-10.18_Supply%20Agreement.pdf",
+    "sha256": "085f382aa806423ae3aa53a841bacc0cf4648add7a2e03b3e63785ab48f571d9",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "supply",
+    "vendor": "REYNOLDS CONSUMER PRODUCTS LLC",
+    "vendor_evidence": "p. 1 identifies REYNOLDS CONSUMER PRODUCTS LLC as Seller and says Seller may sell products to Buyer.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 16 execution block has ‘By: //s// Lance Mitchell’ for Seller and ‘By: //s// John McGrath’ for Buyer.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 16,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_04.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Supply/WestPharmaceuticalServicesInc_20200116_8-K_EX-10.1_11947529_EX-10.1_Supply Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Supply/WestPharmaceuticalServicesInc_20200116_8-K_EX-10.1_11947529_EX-10.1_Supply%20Agreement.pdf",
+    "sha256": "ea25e96ed00b46720b9faaacbce0369e8e9b77c61cb86777cedf87189226af6d",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "supply",
+    "vendor": null,
+    "vendor_evidence": "p. 1 identifies ExxonMobil Chemical Company as Seller on behalf of multiple ExxonMobil Selling Affiliates and states those affiliates agree to sell. The individual supplying affiliate is not uniquely specified.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 8 has ‘/s/ Eric M. Green’ and ‘/s/ Kurt Aerts’ in the buyer and seller acceptance blocks.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 25,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_05.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Service/GpaqAcquisitionHoldingsInc_20200123_S-4A_EX-10.8_11951679_EX-10.8_Service Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Service/GpaqAcquisitionHoldingsInc_20200123_S-4A_EX-10.8_11951679_EX-10.8_Service%20Agreement.pdf",
+    "sha256": "7837df24989af83a369b3f1e8cf7aaf8b2cb38d85faef493496dac19830debde",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "service",
+    "vendor": "Constellation NewEnergy, Inc.",
+    "vendor_evidence": "p. 1 identifies Constellation NewEnergy, Inc. as Constellation and says ‘Constellation desires to provide to the HOF Entities ... Products & Services’.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 17 includes ‘By: /s/ Mark P. Huston’ for Constellation and ‘By: /s / Brian Parisi’ for both HOF entities; the printed names differ for the HOF entries.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 25,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_06.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Service/IntegrityFunds_20200121_485BPOS_EX-99.E UNDR CONTR_11948727_EX-99.E UNDR CONTR_Service Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Service/IntegrityFunds_20200121_485BPOS_EX-99.E%20UNDR%20CONTR_11948727_EX-99.E%20UNDR%20CONTR_Service%20Agreement.pdf",
+    "sha256": "594765b113dee282b0daccfdf0e3402cce747d7012fb4ab9915382232fd1363a",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "service",
+    "vendor": "Integrity Funds Distributor, LLC",
+    "vendor_evidence": "p. 1 states Integrity Funds Distributor, LLC shall be principal underwriter and ‘Integrity will act as principal underwriter’.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 8 execution and acceptance blocks each bear ‘By: /s/ Shannon D. Radke’.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 8,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_07.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_II/Commercial Contracts (Part II-A)/Service/PAXMEDICA,INC_07_02_2020-EX-10.12-Master Service Agreement.PDF",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_II/Commercial%20Contracts%20%28Part%20II-A%29/Service/PAXMEDICA%2CINC_07_02_2020-EX-10.12-Master%20Service%20Agreement.PDF",
+    "sha256": "516be27966758251b1b6850cfb0bae2f22b3974185f96c047bd8a8e1070c7ad1",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "service",
+    "vendor": "CRO Consulting (Pty) Limited",
+    "vendor_evidence": "p. 1 identifies CRO Consulting (Pty) Limited as CRO and says ‘CRO will carry out’ clinical research tasks for Client.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 6 has ‘Signature /s/ Michael Derby’ and ‘Signature /s/ Catherine Lund’; the printed CRO and Client headings appear swapped relative to names, but both are explicit signatures.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 7,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_08.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Service/VerizonAbsLlc_20200123_8-K_EX-10.4_11952335_EX-10.4_Service Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Service/VerizonAbsLlc_20200123_8-K_EX-10.4_11952335_EX-10.4_Service%20Agreement.pdf",
+    "sha256": "b1da4842b679e8fffe5937d533e8df6f4e8c47325b62195d4ad8d532b5b82b30",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "service",
+    "vendor": "CELLCO PARTNERSHIP d/b/a VERIZON WIRELESS",
+    "vendor_evidence": "p. 1 identifies CELLCO PARTNERSHIP d/b/a VERIZON WIRELESS as ‘Servicer, Marketing Agent and Custodian’.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 1 says ‘FORM OF’; execution fields for all parties on pp. 56–57 are blank.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 106,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_09.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Manufacturing/NeuroboPharmaceuticalsInc_20190903_S-4_EX-10.36_11802165_EX-10.36_Manufacturing Agreement_ Supply Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Manufacturing/NeuroboPharmaceuticalsInc_20190903_S-4_EX-10.36_11802165_EX-10.36_Manufacturing%20Agreement_%20Supply%20Agreement.pdf",
+    "sha256": "e2e4e4112c04c2ab1938845660e880c1335866edfc1dedd577e4171d4aec5398",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "manufacturing",
+    "vendor": "DONG-A ST CO., LTD.",
+    "vendor_evidence": "pp. 1–2 identify DONG-A ST CO., LTD. and say ‘NeuroBo wishes that Dong-A manufacture and supply to NeuroBo the entire requirement of the Licensed Products’.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 7 has ‘By: /s/ Daesik Eom’ and ‘By: /s/ John L. Brooks, III’ in the execution block.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 10,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_10.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Manufacturing/InmodeLtd_20190729_F-1A_EX-10.9_11743243_EX-10.9_Manufacturing Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Manufacturing/InmodeLtd_20190729_F-1A_EX-10.9_11743243_EX-10.9_Manufacturing%20Agreement.pdf",
+    "sha256": "7dfa0206dbcf443dc8334a2b1dcc50a824bf5666a75603b8c63b141aaaceacee",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "manufacturing",
+    "vendor": "FLEXTRONICS ISRAEL LTD.",
+    "vendor_evidence": "p. 1 identifies FLEXTRONICS ISRAEL LTD. as Contractor and states Contractor will sell and deliver manufacturing services for Customer.",
+    "status": "final",
+    "signature_kind": "ink",
+    "signature_evidence": "p. 13 shows a handwritten mark on the Contractor signature line and ‘/s/ Moshe Mizrahy’ on the Customer line. Box covers the visible handwritten mark only.",
+    "signature_boxes": [
+      {
+        "page": 13,
+        "bbox": [
+          0.185,
+          0.237,
+          0.274,
+          0.274
+        ]
+      }
+    ],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 16,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_11.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Manufacturing/KitovPharmaLtd_20190326_20-F_EX-4.15_11584449_EX-4.15_Manufacturing Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Manufacturing/KitovPharmaLtd_20190326_20-F_EX-4.15_11584449_EX-4.15_Manufacturing%20Agreement.pdf",
+    "sha256": "5850e801153af9b95cc558739ba1aef8d094042edf928163c8bbf5f8f00ef746",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "manufacturing",
+    "vendor": "DEXCEL LTD.",
+    "vendor_evidence": "p. 1 says ‘Kitov desires that Dexcel manufacture and package the Product for Kitov’ and identifies DEXCEL LTD.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 18 has blank By, Name, Title and Date fields for both parties. The execution recital and permission to transmit signatures are not signatures.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 19,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_12.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Distributor/FuseMedicalInc_20190321_10-K_EX-10.43_11575454_EX-10.43_Distributor Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Distributor/FuseMedicalInc_20190321_10-K_EX-10.43_11575454_EX-10.43_Distributor%20Agreement.pdf",
+    "sha256": "692444f7ad492a7a15297115d7af9b44412d616570f4df9c72243895a8f7df93",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "distribution",
+    "vendor": null,
+    "vendor_evidence": "p. 2 names Signature Orthopaedics Pty Ltd and CPM Medical Consultants, LLC but does not associate either with the defined Supplier or Distributor; p. 5 says Supplier is the manufacturer. No explicit identity-to-role mapping appears in the exhibit.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 20 contains ‘SIGNED by’ headings for both entities but empty director and secretary signature fields.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 20,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_13.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Distributor/GentechHoldingsInc_20190808_1-A_EX1A-6 MAT CTRCT_11776814_EX1A-6 MAT CTRCT_Distributor Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Distributor/GentechHoldingsInc_20190808_1-A_EX1A-6%20MAT%20CTRCT_11776814_EX1A-6%20MAT%20CTRCT_Distributor%20Agreement.pdf",
+    "sha256": "54764f10e7bb726a380443e2cc69898c2727d8da278b74efd793aeb30c9614b6",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "distribution",
+    "vendor": "B & C General Warehouse Corporation LLC",
+    "vendor_evidence": "p. 1 identifies B & C General Warehouse Corporation LLC as Company and says Company imports and sells the Products to the Distributor for resale.",
+    "status": "review",
+    "signature_kind": "uncertain",
+    "signature_evidence": "p. 13 prints the name Luiz Augusto Matavelli Bacetti beneath an execution recital, but has no /s/ or signature indication and the other party is represented by x characters. The visible copy does not establish what was signed.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 14,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_14.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Distributor/ImineCorp_20180725_S-1_EX-10.5_11275970_EX-10.5_Distributor Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Distributor/ImineCorp_20180725_S-1_EX-10.5_11275970_EX-10.5_Distributor%20Agreement.pdf",
+    "sha256": "570c3ae4bdf0b54427ed4bde77bdf9b63eeef613c206a65efce575d84e153921",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "distribution",
+    "vendor": "iMine Corporation",
+    "vendor_evidence": "p. 1 says iMine Corporation is JRVS and ‘JRVS wishes to sell its products through Distributor’.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 9 execution block shows ‘/s/ Sei-Peng Tu’ and ‘/s/ Daniel Tsai’.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 9,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_15.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/License_Agreements/AlliedEsportsEntertainmentInc_20190815_8-K_EX-10.19_11788293_EX-10.19_Content License Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/License_Agreements/AlliedEsportsEntertainmentInc_20190815_8-K_EX-10.19_11788293_EX-10.19_Content%20License%20Agreement.pdf",
+    "sha256": "2c5fe2d4f89cd8f305e99eefac75177858c8fd57155b4347a3b010e270e3ae8a",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "license",
+    "vendor": null,
+    "vendor_evidence": "p. 4 contains both ‘License by Zynga’ and ‘License by WPT’; each party grants the other a license, so there is no single licensor.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 3 execution page has blank signature, name and title lines for all three parties.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 10,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_16.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/License_Agreements/ArconicRolledProductsCorp_20191217_10-12B_EX-2.7_11923804_EX-2.7_Trademark License Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/License_Agreements/ArconicRolledProductsCorp_20191217_10-12B_EX-2.7_11923804_EX-2.7_Trademark%20License%20Agreement.pdf",
+    "sha256": "0bf080f4a8a0aaddb1d1a96e336f22009068c89090ffbb237ed7f899adf0beba",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "license",
+    "vendor": "ARCONIC ROLLED PRODUCTS CORP.",
+    "vendor_evidence": "p. 1 identifies ARCONIC ROLLED PRODUCTS CORP. as Licensor and says Licensor is willing to grant the trademark rights.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 1 says ‘FORM OF’ and p. 6 has empty execution fields for both entities. The clause permitting scanned signatures does not establish one.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 6,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_17.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/License_Agreements/ArtaraTherapeuticsInc_20200110_8-K_EX-10.5_11943350_EX-10.5_License Agreement.pdf",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/License_Agreements/ArtaraTherapeuticsInc_20200110_8-K_EX-10.5_11943350_EX-10.5_License%20Agreement.pdf",
+    "sha256": "228f04dd3e07108465434974bce69306fe29e9fa26fba4a2e117b3d24381ca06",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "license",
+    "vendor": "The University of Iowa",
+    "vendor_evidence": "p. 1 identifies The University of Iowa as University; p. 7 says ‘University hereby grants to ArTara an exclusive license to use the Program Data’.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 14 execution block includes ‘/s/ Jesse Shefferman’, ‘/s/ Wendy Beaver’ and the principal investigator's acknowledgment ‘/s/ Richard Smith’.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 15,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_18.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_II/Commercial Contracts (Part II-A)/Consulting Agreements/ADUROBIOTECH,INC_06_02_2020-EX-10.7-CONSULTING AGREEMENT(1).PDF",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_II/Commercial%20Contracts%20%28Part%20II-A%29/Consulting%20Agreements/ADUROBIOTECH%2CINC_06_02_2020-EX-10.7-CONSULTING%20AGREEMENT%281%29.PDF",
+    "sha256": "18fc8a33dd82875ef8f31bd70d70d4bd96572d5d9730a6ac31a71cef1200aaea",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "advisory",
+    "vendor": "IREYA B.V",
+    "vendor_evidence": "p. 1 identifies IREYA B.V as Consultant and says ‘Consultant will provide advice and consultation to Aduro’.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 4 has ‘By: /s/ Stephen T. Isaacs’ and ‘By: /s/ Andrea van Elsas’ in the execution block.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 4,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_19.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_II/Commercial Contracts (Part II-A)/Consulting Agreements/CORALGOLDRESOURCES,LTD_05_28_2020-EX-4.1-CONSULTING AGREEMENT.PDF",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_II/Commercial%20Contracts%20%28Part%20II-A%29/Consulting%20Agreements/CORALGOLDRESOURCES%2CLTD_05_28_2020-EX-4.1-CONSULTING%20AGREEMENT.PDF",
+    "sha256": "f829a78b942c85525c99258a7e8a62edb637228b9ffd7ce9ceb55f2c94e4a7a9",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "advisory",
+    "vendor": "INTERMARK CAPITAL CORP.",
+    "vendor_evidence": "p. 1 identifies INTERMARK CAPITAL CORP. as Consultant and states Consultant shall provide advisory and consulting services to Company.",
+    "status": "final",
+    "signature_kind": "electronic",
+    "signature_evidence": "p. 10 states the agreement has been executed and places ‘Ronald Andrews’ and ‘David Wolfin’ in quotation marks after ‘Per:’ and before ‘Authorized Signatory’ for each party, an explicit typed execution representation.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 11,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  },
+  {
+    "file": "public_20.pdf",
+    "source_id": "CUAD_v1/full_contract_pdf/Part_I/Joint Venture/ACCELERATEDTECHNOLOGIESHOLDINGCORP_04_24_2003-EX-10.13-JOINT VENTURE AGREEMENT.PDF",
+    "source_url": "https://huggingface.co/datasets/theatticusproject/cuad/resolve/a3c393f5d103fd0c516374e4fdff676c8176dcb1/CUAD_v1/full_contract_pdf/Part_I/Joint%20Venture/ACCELERATEDTECHNOLOGIESHOLDINGCORP_04_24_2003-EX-10.13-JOINT%20VENTURE%20AGREEMENT.PDF",
+    "sha256": "b8fc19715a6290de9117291da70632eb1c2575453d228c45f63dbfbe58264dfd",
+    "cohort": "public",
+    "quality": "native-text",
+    "family": "joint venture",
+    "vendor": null,
+    "vendor_evidence": "p. 3 assigns Collectible Concepts Group license, artwork and fulfillment work while Pivotal supplies products and alternate fulfillment. Both contribute distinct services; no single overall provider is identified.",
+    "status": "supporting",
+    "signature_kind": "none",
+    "signature_evidence": "p. 3 has empty By, Its and Date lines for both joint venturers before Exhibit A.",
+    "signature_boxes": [],
+    "page_size_pt": [
+      595.0,
+      842.0
+    ],
+    "page_sizes_pt": [
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ],
+      [
+        595.0,
+        842.0
+      ]
+    ],
+    "pages": 3,
+    "license": "CC BY 4.0",
+    "attribution": "CUAD by The Atticus Project, https://www.atticusprojectai.org/cuad/"
+  }
+]

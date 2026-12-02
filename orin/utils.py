@@ -80,13 +80,18 @@ def get_unique_filename(file_path):
     return file_path
 
 
-def resolve_filename_conflict(target_path):
-    """Resolve filename conflicts by appending _conflictNN suffix."""
-    if not os.path.exists(target_path):
-        return target_path
+def metadata_path(file_path):
+    """Return the sidecar shared by document filenames with the same stem."""
+    return f"{os.path.splitext(file_path)[0]}.metadata.json"
+
+
+def resolve_filename_conflict(target_path, *, with_metadata=False):
+    """Append _conflictNN until the file and any requested sidecar are free."""
     base_path, ext = os.path.splitext(target_path)
     counter = 1
-    while os.path.exists(target_path):
+    while os.path.lexists(target_path) or (
+        with_metadata and os.path.lexists(metadata_path(target_path))
+    ):
         target_path = f"{base_path}_conflict{counter:02d}{ext}"
         counter += 1
     return target_path

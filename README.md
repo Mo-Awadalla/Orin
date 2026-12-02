@@ -1,8 +1,44 @@
 # Orin
 
-Intelligent document processing for contracts, agreements, and legal documents. Extracts text, classifies document types, detects execution status, and organizes files automatically — via CLI or REST API.
+Orin is a proactive AI agent for legal teams. Give it a standing instruction
+and choose what it may read and do. Orin follows up when the work changes or
+a deadline approaches, without waiting for a fresh prompt. It shows its
+sources, asks when a decision is needed, and stays quiet when nothing needs
+attention. You can inspect its work and revoke its authority.
 
-## TL;DR — Docker (Fastest)
+## What Orin is built to do
+
+Suppose a signed amendment changes a contract's notice deadline. Orin's goal
+is to show which clause changed, cite both versions, and flag the reminder
+that now needs review. If the documents disagree, Orin should ask which one
+governs. An approval for the old reminder does not authorize a different one.
+Orin should remember when the issue is resolved so it does not keep alerting
+the lawyer about it.
+
+Contract deadlines and private meeting briefs are examples of what the same
+agent can handle, not separate products. The priority is reliable follow-through
+inside the tools legal teams already use. Teams is a candidate interface.
+The legal writing harness comes later, after research with practitioners.
+The default for new documents will be LaTeX where the recipient's workflow
+allows it. Revisions should preserve the format required for review or redlines.
+
+## What works today
+
+- **Document processing.** Orin extracts text and contract metadata, organizes
+  files, and makes processed documents searchable.
+- **Agent and watches on `main`.** A signed-in user can start a read-only agent
+  task or confirm a watch over selected Orin documents. The agent can look up
+  passages, ask a question, resume after an answer, and return a cited result.
+  Watches can check for changes or run weekly.
+- **Shared watch and agent runtime in review.** [PR #11](https://github.com/Mo-Awadalla/Orin/pull/11)
+  makes a watch wake the same agent as a direct request. A live-model run used
+  fictional records to verify two successive changes, citations from both
+  versions, preservation of older reports, and watch revocation. Teams delivery,
+  calendar updates, and other external actions are not part of that proof.
+
+## Run locally with Docker
+
+Authenticate with GitHub before cloning this private repository:
 
 ```bash
 git clone https://github.com/Mo-Awadalla/Orin.git
@@ -10,29 +46,27 @@ cd Orin
 docker compose up --build
 ```
 
-Then upload a document:
+Open [localhost:5000](http://localhost:5000) and sign in with the configured
+bootstrap account to upload a document. The default stack starts document
+processing. See the [deployment guide](docs/deployment.md) for setup and, on
+`main`, the optional watch and headless agent workers. Use fictional documents
+until the model endpoint is approved for your legal data.
 
-```bash
-curl -X POST http://localhost:5000/api/v1/upload \
-  -F "file=@/path/to/your/contract.pdf"
-```
+If you move an existing checkout, keep its Compose project name with
+`docker compose -p <existing-project> up --build` to reuse its volumes.
+See the deployment guide before changing database or storage settings.
+By default, Compose uses the checkout directory name as the project name.
 
-Check processing status:
+## Document processing features
 
-```bash
-curl http://localhost:5000/api/v1/jobs/<job_id>
-```
-
-## Features
-
-- **Document Classification** — auto-detects MSA, SOW, NDA, PO, Amendment, License
-- **Execution Status Detection** — deterministic regex + RF-DETR visual signature detection to distinguish executed (`_final`) from non-executed (`_supporting`) documents. The Docker build downloads the [pinned checkpoint](https://huggingface.co/Mo-Awadalla/legaldocuman-rfdetr/tree/4564bb60366fe472b83db5facf100a13b6bbaef2) and verifies its SHA-256. For local development, place the checkpoint at `models/checkpoint_best_total.pth`.
+- **Document classification.** Orin can identify an MSA, SOW, NDA, purchase order, amendment, or license. It determines document type separately from the supplier. A document can identify a supplier even if its title is unclear.
+- **Execution-status routing.** A named electronic signing event or corroborated ink in an execution field can route a file to `_final`. An unresolved detector proposal stays in `_supporting` and requires review unless other signature evidence confirms execution. Filing status does not prove legal execution.
 - **Smart Naming** — `K_VendorName_documentType_001.pdf` or `YYYYMMDD_Vendor_Original.pdf`
-- **Folder Organization** — `_final` (executed) vs `_supporting` (unsigned / draft / exhibit)
+- **Folder organization.** Imports file documents into each vendor's `_final` or `_supporting` folder. The next import skips those output folders. In flat mode, the organizer uses its metadata sidecars to recognize unchanged outputs.
 - **Date Extraction** — effective, expiration, renewal, and review dates from content
 - **Contract Lifecycle Dashboard** — surfaces overdue and upcoming expiration, renewal, review, and termination dates
 - **Full-Text Contract Search** — searches filenames, vendors, and persisted extracted document text
-- **Vendor Matching** — fuzzy match against a master vendor list
+- **Vendor matching.** Orin looks for the party the document identifies as supplying the goods, services, or rights. Filenames and folder names do not identify the supplier. If Orin cannot ground a unique supplier in the document, the vendor stays `Unknown` and the upload requires review.
 - **Pluggable OCR Backends** — Tesseract (default, local) or NVIDIA (NeMo / Triton / TAO, stub ready)
 - **Retention Category Mapping** — auto-assigns retention policies (long_term, indefinite, short_term, tied_to_parent)
 - **REST API** — upload documents, poll job status, retrieve metadata (type, vendor, execution status, dates, retention category, generated filename)
@@ -114,7 +148,7 @@ The worker command is a supervisor. It keeps exactly `WORKER_CONCURRENCY` RQ wor
 
 ### Job recovery and operations
 
-Durable jobs move through `pending → queued → processing → completed`. A typed transient storage, connection, or timeout failure moves `processing → retry_scheduled → queued`; corrupt documents and deterministic extraction errors move directly to `failed`. Processing attempts heartbeat every 15 seconds and own a 90-second fenced lease. Reconciliation repairs committed-but-not-enqueued jobs and recovers expired leases without creating a second result artifact.
+Durable jobs move through `pending → queued → processing → completed`. A transient storage, connection, or timeout failure schedules a retry. Corrupt documents and deterministic extraction errors fail immediately. Attempts heartbeat every 15 seconds and own a 90-second lease. An expired heartbeat alone does not authorize redispatch. Reconciliation leaves registered executions and scheduled retries to RQ. It reports unowned started records as `orphaned` and unreadable broker state as `broker_unavailable`; neither is treated as a missing delivery.
 
 The uploaded source remains immutable in `source_storage_key`. Results publish separately to a deterministic document-ID location in `result_storage_key`; `stored_path` continues to point to the downloadable file for API compatibility. Duplicate uploads remain distinct documents, while duplicate execution of one job is idempotent.
 
@@ -126,7 +160,7 @@ flask --app run.py jobs retry <failed-job-id>
 flask --app run.py jobs health
 ```
 
-Admins can also redrive a failed job with `POST /api/v1/jobs/<id>/retry`. The child inherits the correlation ID and retains its parent link. Repeating the request returns the existing active child. `GET /api/v1/jobs/<id>` includes queue/retry timing, failure kind, RQ ID, total duration, lineage, and ordered attempt history.
+Admins can also redrive a failed job with `POST /api/v1/jobs/<id>/retry`. A new child inherits its parent's correlation ID. If the document already has an active job, redrive returns that job instead. A completed, reviewed document cannot be reopened by retrying an older failure. `GET /api/v1/jobs/<id>` reports queue and retry timing, failure kind, RQ ID, duration, lineage, and attempt history. RQ delivery numbers can skip in that history when a delivery failed before it could claim the job in PostgreSQL.
 
 `/healthz` is dependency-free process liveness. `/readyz` checks PostgreSQL, Redis, writable storage, and a current worker heartbeat advertising OCR and signature capabilities. `/metrics` exposes PostgreSQL/Redis-derived Prometheus queue depth, scheduled depth, active jobs, configured/ready workers, duration histogram, retries, and cumulative terminal outcomes. Metric labels deliberately exclude tenants, filenames, document IDs, and correlation IDs.
 
@@ -295,7 +329,7 @@ Orin/
 │   ├── extractors.py          # TextExtractor (PDF, DOCX, TXT + OCR)
 │   ├── classifiers.py         # DocumentTypeClassifier + DocumentStatusClassifier
 │   ├── dates.py               # DateExtractor
-│   ├── vendors.py             # VendorExtractor
+│   ├── vendors.py             # Supplier attribution from source party roles
 │   ├── intake.py              # DocumentIntake pipeline (stateless)
 │   ├── storage.py             # StorageBackend abstraction
 │   ├── utils.py               # File ops, naming, hashing
@@ -372,17 +406,17 @@ npm run e2e
 
 This system was productized from a script originally built for processing large volumes of legal contracts containing privileged party names, signatures, and sensitive terms. The architecture reflects lessons learned from that domain:
 
-- **Regex + visual ML, not either/or** — Document type classification is pure regex (explainable in audits). Execution status uses both regex (fast, text-based) and RF-DETR (slow but visually detects signature strokes). The regex layer flags execution language; RF-DETR confirms presence of ink signatures on the page. Every decision is traceable: regex matches are logged, RF-DETR detections include confidence scores and bounding boxes.
+- **Document type, supplier and execution are separate decisions.** An unambiguous opening heading can establish a supported type. A recognized outside document, such as an invoice with a number and amount due, goes to review. A suggested type from the filename, rules, or local model requires review when the source does not establish the type. Source party roles determine the supplier regardless of document title. Orin uses the PDF text layer when it contains the document body and uses OCR for scans. Signature analysis inspects trailing pages and a bounded number of earlier pages with execution fields. The same evidence determines routing and appears in the document detail. Orin does not verify cryptographic signatures or whether every required party executed the document.
 
-- **No third-party cloud ML** — Sensitive legal documents should never leave your infrastructure. All processing (OCR, classification, visual signature detection) runs locally — no external API calls to OpenAI, cloud CV services, or third-party providers.
+- **Local document processing.** The default OCR, classification, and signature detection run locally. Model-backed agent features are separate and can send authorized evidence to the configured endpoint.
 
 - **Runs on commodity hardware** — No GPU required. Tesseract OCR runs on CPU. RF-DETR works with CPU-only PyTorch (the Docker image ships the CPU wheel). The system is designed to work on a standard laptop or a modest cloud VM.
 
 - **Pluggable backend architecture** — The `OCRBackend` abstract base class and `NvidiaOCRBackend` stub are wired so you can swap in a GPU-backed OCR backend without touching the pipeline. Same pattern for storage: swap `LocalStorageBackend` for S3 or GCS with zero pipeline changes.
 
-- **Retention category mapping** — Auto-assigns retention policies (long_term, indefinite, short_term, tied_to_parent) to support records-management and destruction-scheduling workflows.
+- **Retention category mapping.** Orin applies a retention policy only when the source establishes a supported type. Otherwise, retention requires review.
 
-- **Stateless intake pipeline** — `DocumentIntake` is a pure function from `(file_path, vendor_folder) → DocumentRecord`. File movement, metadata persistence, and registry updates are the caller's responsibility. This makes the core analysis logic easy to test, replay, and compose into larger workflows.
+- **Stateless intake pipeline.** `DocumentIntake.analyze(file_path, original_name=...)` returns a `DocumentRecord`. The original name can inform type and date fallbacks, not vendor identity. The caller moves files and persists metadata.
 
 ## Document Types
 
