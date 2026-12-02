@@ -337,15 +337,23 @@ class TextExtractor:
         text = "\n".join(pieces)
         return text[:self.cfg.TEXT_OUTPUT_LIMIT]
 
-    def extract_from_docx(self, file_path):
-        """Extract text from DOCX files."""
+    def extract_from_docx(self, file_path, *, limit: Optional[int] = None) -> str:
+        """Extract up to the requested number of characters from DOCX paragraphs."""
         try:
             import docx
             document = docx.Document(file_path)
-            text = ""
+            remaining = self.cfg.TEXT_OUTPUT_LIMIT if limit is None else limit
+            parts = []
             for paragraph in document.paragraphs:
-                text += paragraph.text + "\n"
-            return text[:self.cfg.TEXT_OUTPUT_LIMIT]
+                if remaining <= 0:
+                    break
+                text = paragraph.text
+                if len(text) >= remaining:
+                    parts.append(text[:remaining])
+                    break
+                parts.extend((text, "\n"))
+                remaining -= len(text) + 1
+            return "".join(parts)
         except Exception as e:
             logging.error("DOCX extraction failed (error_type=%s)", e.__class__.__name__)
             return ""

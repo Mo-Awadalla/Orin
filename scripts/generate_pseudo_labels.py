@@ -74,11 +74,11 @@ def generate(
             filename = os.path.basename(path)
 
             try:
+                text = intake.smart_reader.read(path).text
+                if not text:
+                    skipped += 1
+                    continue
                 if use_lm:
-                    text, _region, _pages = intake.smart_reader.read(path)
-                    if not text:
-                        skipped += 1
-                        continue
                     if intake.small_lm.is_available():
                         lm_result = intake.small_lm.analyze(text)
                         doc_type = (lm_result.get("doc_type") or "").upper().strip()
@@ -88,10 +88,6 @@ def generate(
                         skipped += 1
                         continue
                 else:
-                    text, _region, _pages = intake.smart_reader.read(path)
-                    if not text:
-                        skipped += 1
-                        continue
                     doc_type = intake.doc_type_classifier.identify_type(text, filename)
                     is_default = doc_type == "CONTRACT"
                     source = "regex"
