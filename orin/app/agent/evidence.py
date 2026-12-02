@@ -232,6 +232,20 @@ class Evidence:
                 passages[ref] = text
         return passages
 
+    def comparison_quotes_are_unchanged(self, citations: list[dict]) -> bool:
+        comparison = self.comparison
+        if comparison is None or "before" not in comparison:
+            return False
+        for item in citations:
+            other = "after" if item["version"] == "before" else "before"
+            if not any(
+                doc["document_id"] == item["document_id"]
+                and any(item["quote"] in value for _, value, _ in _snapshot_segments(doc))
+                for doc in comparison[other]
+            ):
+                return False
+        return True
+
     def citable_sections(self, issued: dict[str, Locator]) -> dict[str, dict[str, str]]:
         if self.comparison is None:
             return {ref: {"Document text": text} for ref, text in self.read(issued).items()}

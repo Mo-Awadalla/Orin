@@ -93,6 +93,11 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bo
                 "and cite both versions in any change report. Prefix a search with 'before:' or 'after:' to "
                 "search only that version, or use the prefix alone to browse."
             )
+            if task.steps and task.steps[-1]["outcome"] == "unchanged_citations":
+                instructions += (
+                    " The last report did not cite a changed value. Cite evidence that differs between "
+                    "snapshots, or use quiet if the evidence does not establish a relevant change."
+                )
             if meeting:
                 instructions += (
                     " Use propose_private_brief for the full replacement brief if the change matters. "
@@ -206,8 +211,9 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         tool = "report_open_items"
         citations = _verified_citations(task, evidence, action.items) if open_items else None
         if citations is None or any(
-            left.quote in right.quote or right.quote in left.quote
-            for left, right in combinations(action.items, 2)
+            left["document_id"] == right["document_id"]
+            and (left["quote"] in right["quote"] or right["quote"] in left["quote"])
+            for left, right in combinations(citations, 2)
         ):
             _reject(task, step, tool)
             return
@@ -233,6 +239,10 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         citations = _verified_citations(task, evidence, action.citations) if not open_items else None
         if citations is None:
             _reject(task, step, tool)
+            return
+        if (scope.watch is not None and scope.watch.trigger["kind"] == "on_change"
+                and evidence.comparison_quotes_are_unchanged(citations)):
+            _record(task, step, tool, "unchanged_citations")
             return
         if isinstance(action, ProposePrivateBrief):
             assert scope.run is not None and scope.watch is not None

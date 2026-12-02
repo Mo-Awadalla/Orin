@@ -29,6 +29,7 @@ PASSAGE = "The revised deadline is 10 business days. Reference ALOC-2941."
 QUESTION = "Which deadline applies here? Reference ALOC-2941."
 ANSWER = "Use the revised deadline."
 WATCH_CHANGE = "Tell me when the filing decision changes."
+WATCH_MATERIAL_ONLY = "Notify me only when the filing decision changes, not for unrelated edits."
 WATCH_BRIEF = "Prepare the filing decision brief."
 MEETING_BRIEF = "Prepare the private meeting brief."
 HELD_MEETING_BRIEF = "Prepare the private meeting brief after a delayed provider response."
@@ -39,6 +40,7 @@ RESOLVED_ITEM = "The room booking was confirmed and is resolved."
 UNCERTAIN_ITEM = "The hearing index may already have been filed."
 OTHER_UNCERTAIN_ITEM = "The delivery notice might have been sent."
 MIXED_DIGEST = "Prepare an open-items report without quoting resolved items."
+TWO_SOURCE_DIGEST = "Report the open signature item from each filing source."
 PREVIOUS_DECISION = "The filing decision is to wait for review."
 CURRENT_DECISION = "The filing decision is to proceed on Friday."
 NEXT_DECISION = "The filing decision is to wait for Monday."
@@ -98,6 +100,7 @@ def agent_app(monkeypatch):
 @pytest.fixture
 def provider(monkeypatch):
     requests = []
+    proposed_pairs = set()
     in_flight = threading.Event()
     release = threading.Event()
 
@@ -134,7 +137,7 @@ def provider(monkeypatch):
                     tool, args = "propose_private_brief", {
                         "text": " ".join(item["quote"] for item in citations), "citations": citations,
                     }
-            elif goal in (WATCH_CHANGE, WATCH_BRIEF):
+            elif goal in (WATCH_CHANGE, WATCH_BRIEF, WATCH_MATERIAL_ONLY):
                 passages = {row["ref"]: row for row in results if "text" in row}
                 cited = {}
                 for ref, row in passages.items():
@@ -144,8 +147,14 @@ def provider(monkeypatch):
                         cited[row["version"]] = {"ref": ref, "quote": quote}
                 if "before" in cited and "after" in cited:
                     citations = [cited["before"], cited["after"]]
-                    tool = "propose_private_brief" if goal == WATCH_BRIEF else "finish"
-                    args = {"text": " ".join(item["quote"] for item in citations), "citations": citations}
+                    pair = (citations[0]["ref"], citations[1]["ref"])
+                    if goal == WATCH_MATERIAL_ONLY and pair in proposed_pairs:
+                        tool, args = "quiet", {}
+                    else:
+                        if goal == WATCH_MATERIAL_ONLY:
+                            proposed_pairs.add(pair)
+                        tool = "propose_private_brief" if goal == WATCH_BRIEF else "finish"
+                        args = {"text": " ".join(item["quote"] for item in citations), "citations": citations}
                 elif not results:
                     tool, args = "search_documents", {"query": "filing decision"}
                 else:
@@ -157,6 +166,17 @@ def provider(monkeypatch):
                     {"ref": passage["ref"], "quote": f"{OPEN_ITEM}\n{RESOLVED_ITEM}", "status": "open"},
                     {"ref": passage["ref"], "quote": RESOLVED_ITEM, "status": "resolved"},
                 ]}
+            elif goal == TWO_SOURCE_DIGEST:
+                passages = {row["ref"]: row for row in results if "text" in row}
+                if not results:
+                    tool, args = "search_documents", {"query": "after:"}
+                elif unread := next((row for row in results[0]["results"] if row["ref"] not in passages), None):
+                    tool, args = "read_passage", {"ref": unread["ref"]}
+                else:
+                    tool, args = "report_open_items", {"items": [
+                        {"ref": ref, "quote": OPEN_ITEM, "status": "open"}
+                        for ref, row in passages.items() if OPEN_ITEM in row["text"]
+                    ]}
             elif goal == REVIEWED_DIGEST and any("text" in row for row in results):
                 passage = next(row for row in results if "text" in row)
                 tool = "report_open_items"
@@ -662,6 +682,22 @@ def test_watch_keeps_last_unreported_decision(standing_watch, provider, interrup
     }
 
 
+def test_watch_does_not_publish_unchanged_citations_for_an_unrelated_edit(standing_watch, provider):
+    client, owner, _, edit_document, create = standing_watch
+    edit_document(review_notes=PREVIOUS_DECISION)
+    observe = create(WATCH_MATERIAL_ONLY)
+    with worker("watches"), worker():
+        watch, _ = observe()
+        edit_document(review_notes=f"{PREVIOUS_DECISION}\nThe archive box has a new label.")
+        _, history = observe()
+        task_id = next(row["task_id"] for row in history if row["task_id"])
+        result = wait_for(client, owner, task_id, "completed")
+        assert result["outcome"] == "quiet" and result["result"] is None
+        runs = client.get(f"/api/v1/watches/{watch['id']}/runs", headers=owner).json["runs"]
+        run = next(row for row in runs if row["task_id"] == task_id)
+        assert run["report"] is None and run["question"] is None
+
+
 def test_watch_reports_unreadable_source_and_last_full_coverage(agent_app, standing_watch, provider):
     client, _, _, doc, other = agent_app
     _, _, _, _, create = standing_watch
@@ -867,6 +903,27 @@ def test_open_item_digest_withholds_a_resolved_excerpt_nested_in_an_open_excerpt
         task_id = run["task_id"]
         wait_for_weekly_retry(client, owner, task_id, requests, after_requests=2)
         assert client.get(f"{TASKS}/{task_id}", headers=owner).json["result"] is None
+
+
+def test_open_item_digest_keeps_identical_excerpts_from_different_sources(agent_app, standing_watch, provider):
+    client, owner, _, doc, companion = agent_app
+    _, _, _, edit, create = standing_watch
+    edit(review_notes=OPEN_ITEM)
+    with client.application.app_context(), db.session.begin():
+        db.session.execute(update(Document).where(Document.id == companion).values(
+            status=DocumentStatus.COMPLETED, scan_status=ScanStatus.CLEAN, extracted_text=OPEN_ITEM,
+        ))
+    observe = create(TWO_SOURCE_DIGEST, {
+        "kind": "weekly", "weekday": 4, "time": "17:00", "timezone": "UTC",
+    }, report_mode="open_items", source_document_ids=[doc, companion])
+    with worker("watches"), worker():
+        record, (run,) = observe()
+        result = wait_for(client, owner, run["task_id"], "completed")["result"]
+    citations = result["citations"]
+    assert sorted(citation["document_id"] for citation in citations) == sorted((doc, companion))
+    assert all(citation["quote"] == OPEN_ITEM for citation in citations)
+    runs = client.get(f"/api/v1/watches/{record['id']}/runs", headers=owner).json["runs"]
+    assert runs[0]["outcome"] == "report" and runs[0]["report"] == result["text"]
 
 
 def make_weekly_retry_due(client, task_id, started):
