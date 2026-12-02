@@ -30,6 +30,7 @@ QUESTION = "Which deadline applies here? Reference ALOC-2941."
 ANSWER = "Use the revised deadline."
 WATCH_CHANGE = "Tell me when the filing decision changes."
 WATCH_MATERIAL_ONLY = "Notify me only when the filing decision changes, not for unrelated edits."
+WATCH_RENEWAL = "Notify me when the renewal date changes."
 WATCH_BRIEF = "Prepare the filing decision brief."
 MEETING_BRIEF = "Prepare the private meeting brief."
 HELD_MEETING_BRIEF = "Prepare the private meeting brief after a delayed provider response."
@@ -98,7 +99,8 @@ def agent_app(monkeypatch):
 
 
 @pytest.fixture
-def provider(monkeypatch):
+def provider(monkeypatch, request):
+    batch_mode = getattr(request, "param", None)
     requests = []
     proposed_pairs = set()
     in_flight = threading.Event()
@@ -137,12 +139,16 @@ def provider(monkeypatch):
                     tool, args = "propose_private_brief", {
                         "text": " ".join(item["quote"] for item in citations), "citations": citations,
                     }
-            elif goal in (WATCH_CHANGE, WATCH_BRIEF, WATCH_MATERIAL_ONLY):
+            elif goal in (WATCH_CHANGE, WATCH_BRIEF, WATCH_MATERIAL_ONLY, WATCH_RENEWAL):
                 passages = {row["ref"]: row for row in results if "text" in row}
                 cited = {}
                 for ref, row in passages.items():
-                    quote = next((note for note in (PREVIOUS_DECISION, CURRENT_DECISION, NEXT_DECISION)
-                                  if note in row["text"]), None)
+                    if goal == WATCH_RENEWAL:
+                        quote = next((line.removeprefix("renewal date: ") for line in row["text"].splitlines()
+                                      if line.startswith("renewal date: ")), None)
+                    else:
+                        quote = next((note for note in (PREVIOUS_DECISION, CURRENT_DECISION, NEXT_DECISION)
+                                      if note in row["text"]), None)
                     if quote:
                         cited[row["version"]] = {"ref": ref, "quote": quote}
                 if "before" in cited and "after" in cited:
@@ -156,9 +162,11 @@ def provider(monkeypatch):
                         tool = "propose_private_brief" if goal == WATCH_BRIEF else "finish"
                         args = {"text": " ".join(item["quote"] for item in citations), "citations": citations}
                 elif not results:
-                    tool, args = "search_documents", {"query": "filing decision"}
+                    query = "renewal date" if goal == WATCH_RENEWAL else "filing decision"
+                    tool, args = "search_documents", {"query": query}
                 else:
-                    ref = next(row["ref"] for row in results[0]["results"] if row["ref"] not in passages)
+                    ref = next(row["ref"] for result in results if "results" in result
+                               for row in result["results"] if row["ref"] not in passages)
                     tool, args = "read_passage", {"ref": ref}
             elif goal == MIXED_DIGEST and any("text" in row for row in results):
                 passage = next(row for row in results if "text" in row)
@@ -208,11 +216,32 @@ def provider(monkeypatch):
                         self.send_error(504)
                         return
                 tool, args = "finish", {"text": PASSAGE, "citations": [{"ref": passage["ref"], "quote": PASSAGE}]}
+            batch = []
+            if batch_mode and goal == WATCH_CHANGE:
+                if not results:
+                    args = {"query": "before: filing decision"}
+                    if batch_mode == "mixed":
+                        batch = [("quiet", {})]
+                    elif batch_mode == "malformed":
+                        batch = [("search_documents", {})]
+                    elif batch_mode == "oversized":
+                        batch = [("search_documents", {"query": str(index)}) for index in range(4)]
+                    else:
+                        batch = [("search_documents", {"query": "after: filing decision"})]
+                elif tool == "read_passage" and not passages:
+                    if batch_mode == "interleaved":
+                        batch = [("search_documents", {"query": "after: filing decision"})]
+                    else:
+                        other_ref = "a" * 64 if batch_mode == "forged" else next(
+                            row["ref"] for row in results[1]["results"] if row["ref"] != args["ref"]
+                        )
+                        batch = [("read_passage", {"ref": other_ref})]
+            calls = [{
+                "id": f"fixture_call_{index}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            } for index, (name, arguments) in enumerate([(tool, args), *batch])]
             result = {"choices": [{"finish_reason": "tool_calls", "message": {
-                "role": "assistant", "content": None, "tool_calls": [{
-                    "id": "fixture_call", "type": "function",
-                    "function": {"name": tool, "arguments": json.dumps(args)},
-                }],
+                "role": "assistant", "content": None, "tool_calls": calls,
             }}]}
             payload = json.dumps(result).encode()
             self.send_response(200)
@@ -696,6 +725,64 @@ def test_watch_does_not_publish_unchanged_citations_for_an_unrelated_edit(standi
         runs = client.get(f"/api/v1/watches/{watch['id']}/runs", headers=owner).json["runs"]
         run = next(row for row in runs if row["task_id"] == task_id)
         assert run["report"] is None and run["question"] is None
+
+
+def test_watch_reports_a_changed_field_even_when_its_old_value_moves_to_another_field(standing_watch, provider):
+    client, owner, _, edit_document, create = standing_watch
+    before, after = "2030-06-01", "2030-02-01"
+    edit_document(renewal_date=before, review_date=after)
+    observe = create(WATCH_RENEWAL)
+    with worker("watches"), worker():
+        observe()
+        edit_document(renewal_date=after, review_date=before)
+        _, history = observe()
+        task_id = next(row["task_id"] for row in history if row["task_id"])
+        report = wait_for(client, owner, task_id, "completed")["result"]
+    assert {citation["version"]: citation["quote"] for citation in report["citations"]} == {
+        "before": before, "after": after,
+    }
+
+
+@pytest.mark.parametrize(("provider", "expected", "attempts"), [
+    ("research", "finished", 3),
+    ("interleaved", "finished", 4),
+    ("mixed", "invalid_model_response", 1),
+    ("forged", "invalid_tool_action", 2),
+    ("malformed", "invalid_model_response", 1),
+    ("oversized", "invalid_model_response", 1),
+], indirect=["provider"])
+def test_change_watch_accepts_only_bounded_scoped_research_batches(standing_watch, provider, expected, attempts):
+    client, owner, _, edit_document, create = standing_watch
+    requests, _, _ = provider
+    edit_document(review_notes=PREVIOUS_DECISION)
+    observe = create(WATCH_CHANGE)
+    with worker("watches"), worker():
+        watch, _ = observe()
+        edit_document(review_notes=CURRENT_DECISION)
+        _, history = observe()
+        task_id = next(row["task_id"] for row in history if row["task_id"])
+        task = wait_for(client, owner, task_id, "completed" if expected == "finished" else "failed")
+        runs = client.get(f"/api/v1/watches/{watch['id']}/runs", headers=owner).json["runs"]
+        run = next(row for row in runs if row["task_id"] == task_id)
+
+    assert len(requests) == attempts
+    assert run["question"] is None
+    assert task["outcome"] == expected
+    if expected == "finished":
+        messages = iter(requests[-1][2:])
+        for width in (2, 2, 1) if attempts == 4 else (2, 2):
+            assistant = next(messages)
+            assert assistant["role"] == "assistant"
+            call_ids = [call["id"] for call in assistant["tool_calls"]]
+            assert len(set(call_ids)) == width
+            assert call_ids == [next(messages)["tool_call_id"] for _ in range(width)]
+        assert next(messages, None) is None
+        assert run["report"] == f"{PREVIOUS_DECISION} {CURRENT_DECISION}"
+        assert {item["version"]: item["quote"] for item in task["result"]["citations"]} == {
+            "before": PREVIOUS_DECISION, "after": CURRENT_DECISION,
+        }
+    else:
+        assert run["report"] is None
 
 
 def test_watch_reports_unreadable_source_and_last_full_coverage(agent_app, standing_watch, provider):

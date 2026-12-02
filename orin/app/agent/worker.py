@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, groupby
+from operator import itemgetter
 from uuid import uuid4
 
 from ..extensions import db
@@ -16,18 +17,19 @@ from .protocol import (
     SUMMARY_INSTRUCTIONS,
     SYSTEM_PROMPT,
     TOOLS,
-    Action,
-    AskUser,
     Citation,
     Finish,
+    ModelResponse,
     ProposePrivateBrief,
     Quiet,
     ReadPassage,
     ReportOpenItems,
+    ResearchAction,
+    ResearchBatch,
     SearchDocuments,
     encode,
-    parse_action,
-    render_tool,
+    parse_response,
+    render_tools,
 )
 from .provider import Provider, ProviderError
 from .tasks import (
@@ -49,6 +51,12 @@ _MEETING_INITIAL_TOOLS = [tool for tool in _MEETING_UPDATE_TOOLS if tool["functi
 class Admission:
     step: int
     payload: bytes
+
+
+@dataclass(frozen=True)
+class CitationProof:
+    values: list[dict]
+    unchanged: bool
 
 
 def _issued(task: AgentTask, evidence: Evidence) -> dict[str, Locator]:
@@ -113,22 +121,25 @@ def _messages(task: AgentTask, evidence: Evidence, open_items: bool, meeting: bo
         else:
             instructions += " This task follows a weekly observation. Search and read its after snapshot."
     messages = [{"role": "system", "content": instructions}, {"role": "user", "content": task.goal}]
-    for turn in task.turns:
-        name = turn["tool"]
-        if name == "search_documents":
-            args = {"query": turn["query"]}
-            output = {"results": [{
-                "ref": evidence.ref(task.id, locator), **evidence.describe(locator),
-            } for locator in turn["passages"]]}
-        elif name == "read_passage":
-            ref = turn["ref"]
-            args = {"ref": ref}
-            output = {"ref": ref, "sections" if meeting else "text": passages[ref]}
-            if "version" in issued[ref]:
-                output.update(evidence.describe(issued[ref]))
-        else:
-            args, output = {"question": turn["text"]}, {"answer": turn["answer"]}
-        messages.extend(render_tool(turn["step"], name, args, output))
+    for step, turns in groupby(task.turns, key=itemgetter("step")):
+        exchanges = []
+        for turn in turns:
+            name = turn["tool"]
+            if name == "search_documents":
+                args = {"query": turn["query"]}
+                output = {"results": [{
+                    "ref": evidence.ref(task.id, locator), **evidence.describe(locator),
+                } for locator in turn["passages"]]}
+            elif name == "read_passage":
+                ref = turn["ref"]
+                args = {"ref": ref}
+                output = {"ref": ref, "sections" if meeting else "text": passages[ref]}
+                if "version" in issued[ref]:
+                    output.update(evidence.describe(issued[ref]))
+            else:
+                args, output = {"question": turn["text"]}, {"answer": turn["answer"]}
+            exchanges.append((name, args, output))
+        messages.extend(render_tools(step, exchanges))
     return messages
 
 
@@ -181,45 +192,77 @@ def _reject(task: AgentTask, step: int, tool: str, reason: str = "invalid_tool_a
     _record(task, step, tool, "rejected")
 
 
-def _verified_citations(task: AgentTask, evidence: Evidence, citations: tuple[Citation, ...]) -> list[dict] | None:
+def _verified_citations(
+    task: AgentTask, evidence: Evidence, citations: tuple[Citation, ...], *, check_delta: bool = False,
+) -> CitationProof | None:
     read = {turn["ref"] for turn in task.turns if turn["tool"] == "read_passage"}
     issued = _issued(task, evidence)
     if read.isdisjoint(issued) or any(item.ref not in read or item.ref not in issued for item in citations):
         return None
     located = {item.ref: issued[item.ref] for item in citations}
-    if evidence.comparison is not None and "before" in evidence.comparison and {
+    compares_versions = evidence.comparison is not None and "before" in evidence.comparison
+    if compares_versions and {
         locator.get("version") for locator in located.values()
     } != {"before", "after"}:
         return None
     sections = evidence.citable_sections(located)
     verified = []
+    unchanged = check_delta and compares_versions
     for item in citations:
-        if item.ref not in sections or not any(item.quote in text for text in sections[item.ref].values()):
-            return None
         locator = located[item.ref]
+        values = sections.get(item.ref, {})
+        if unchanged:
+            fields = {label for label, text in values.items() if item.quote in text}
+            if not fields:
+                return None
+            unchanged = evidence.comparison_quote_unchanged(locator, item.quote, fields)
+        elif not any(item.quote in text for text in values.values()):
+            return None
         verified.append({
             "ref": item.ref, "quote": item.quote, "document_id": locator["document_id"], **evidence.describe(locator),
         })
-    return verified
+    return CitationProof(verified, unchanged)
 
 
-def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> None:
+def _record_research(task: AgentTask, step: int, evidence: Evidence, action: ResearchAction | ResearchBatch) -> None:
+    if isinstance(action, ResearchBatch):
+        tool, actions = "research_batch", action.actions
+    else:
+        tool = "search_documents" if isinstance(action, SearchDocuments) else "read_passage"
+        actions = (action,)
+    if step >= MAX_MODEL_CALLS:
+        _reject(task, step, tool, "budget_exhausted")
+        return
+
+    refs = {call.ref for call in actions if isinstance(call, ReadPassage)}
+    if refs and not refs.issubset(_issued(task, evidence)):
+        _reject(task, step, tool)
+        return
+    task.turns = [*task.turns, *(
+        {"step": step, "tool": "search_documents", "query": call.query, "passages": evidence.search(call.query)}
+        if isinstance(call, SearchDocuments) else {"step": step, "tool": "read_passage", "ref": call.ref}
+        for call in actions
+    )]
+    _record(task, step, tool, "ok")
+
+
+def _apply(scope: TaskScope, step: int, evidence: Evidence, action: ModelResponse) -> None:
     task = scope.task
     open_items = scope.watch is not None and scope.watch.report_mode == ReportMode.OPEN_ITEMS
     meeting = scope.watch is not None and scope.watch.trigger["kind"] == "meeting"
     if isinstance(action, ReportOpenItems):
         tool = "report_open_items"
-        citations = _verified_citations(task, evidence, action.items) if open_items else None
-        if citations is None or any(
+        proof = _verified_citations(task, evidence, action.items) if open_items else None
+        if proof is None or any(
             left["document_id"] == right["document_id"]
             and (left["quote"] in right["quote"] or right["quote"] in left["quote"])
-            for left, right in combinations(citations, 2)
+            for left, right in combinations(proof.values, 2)
         ):
             _reject(task, step, tool)
             return
         items = [
             {"status": item.status, "citation": citation}
-            for item, citation in zip(action.items, citations, strict=True)
+            for item, citation in zip(action.items, proof.values, strict=True)
         ]
         if failure := publish_or_review(scope, items):
             _reject(task, step, tool, failure)
@@ -236,12 +279,15 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         elif meeting:
             _reject(task, step, tool)
             return
-        citations = _verified_citations(task, evidence, action.citations) if not open_items else None
-        if citations is None:
+        change_watch = scope.watch is not None and scope.watch.trigger["kind"] == "on_change"
+        proof = (
+            _verified_citations(task, evidence, action.citations, check_delta=change_watch)
+            if not open_items else None
+        )
+        if proof is None:
             _reject(task, step, tool)
             return
-        if (scope.watch is not None and scope.watch.trigger["kind"] == "on_change"
-                and evidence.comparison_quotes_are_unchanged(citations)):
+        if proof.unchanged:
             _record(task, step, tool, "unchanged_citations")
             return
         if isinstance(action, ProposePrivateBrief):
@@ -256,7 +302,7 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
                     _reject(task, step, tool)
                     return
             db.session.add(proposal)
-        task.result = {"text": action.text, "citations": citations}
+        task.result = {"text": action.text, "citations": proof.values}
         task.release(State.COMPLETED, "finished")
         _record(task, step, tool, "completed")
         return
@@ -276,30 +322,19 @@ def _apply(scope: TaskScope, step: int, evidence: Evidence, action: Action) -> N
         _record(task, step, "quiet", "completed")
         return
 
-    if isinstance(action, SearchDocuments):
-        tool = "search_documents"
-    elif isinstance(action, ReadPassage):
-        tool = "read_passage"
-    else:
-        tool = "ask_user"
+    if isinstance(action, (SearchDocuments, ReadPassage, ResearchBatch)):
+        _record_research(task, step, evidence, action)
+        return
     if step >= MAX_MODEL_CALLS:
-        _reject(task, step, tool, "budget_exhausted")
-    elif isinstance(action, SearchDocuments):
-        passages = evidence.search(action.query)
-        _append_turn(task, step, tool, query=action.query, passages=passages)
-    elif isinstance(action, ReadPassage):
-        if action.ref not in _issued(task, evidence):
-            _reject(task, step, tool)
-        else:
-            _append_turn(task, step, tool, ref=action.ref)
-    elif isinstance(action, AskUser):
-        if meeting and meeting_work_at(scope) is None:
-            return
-        _append_turn(task, step, tool, "waiting", id=uuid4().hex, text=action.question, answer=None)
-        task.release(State.WAITING)
+        _reject(task, step, "ask_user", "budget_exhausted")
+        return
+    if meeting and meeting_work_at(scope) is None:
+        return
+    _append_turn(task, step, "ask_user", "waiting", id=uuid4().hex, text=action.question, answer=None)
+    task.release(State.WAITING)
 
 
-def _publish(lease: Lease, step: int, action: Action | str) -> bool:
+def _publish(lease: Lease, step: int, action: ModelResponse | str) -> bool:
     with db.session.begin():
         scope = lock_claim(lease)
         if scope is None:
@@ -337,7 +372,7 @@ def work_one(provider: Provider) -> bool:
         return False
     while admission := _admit(lease, provider.model):
         try:
-            action: Action | str = parse_action(provider.complete(admission.payload))
+            action: ModelResponse | str = parse_response(provider.complete(admission.payload))
         except ProviderError:
             action = "provider_error"
         except ValueError:

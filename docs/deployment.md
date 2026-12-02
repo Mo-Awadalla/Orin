@@ -393,9 +393,10 @@ Use a user bearer token for these requests. A shared API key cannot own a task.
 | `POST /api/v1/agent/tasks/<id>/sources/<document_id>/revoke` | Withdraw the task's access to a selected source. |
 
 The worker allows up to 16 selected documents and 12 model calls per task,
-including calls repeated after a restart. It returns at most six search
-matches per call. If the task runs out of budget, it stops instead of asking
-the model to guess.
+including calls repeated after a restart. It accepts up to four independent
+search or read actions per model response and returns at most six matches per
+search. Questions, reports, and brief replacements must be sent alone.
+If the task runs out of budget, it stops instead of asking the model to guess.
 
 The worker checks permissions before each model request and again before
 publishing a response. Changed evidence prevents a task from replaying stale
