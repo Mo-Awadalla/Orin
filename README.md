@@ -38,7 +38,7 @@ allows it. Revisions should preserve the format required for review or redlines.
 
 ## Run locally with Docker
 
-Authenticate with GitHub before cloning this private repository:
+Clone the repository and start the stack:
 
 ```bash
 git clone https://github.com/Mo-Awadalla/Orin.git
